@@ -1,13 +1,13 @@
 {
   "name": "w-data-syncer",
-  "version": "1.0.96",
+  "version": "1.0.97",
   "main": "dist/w-data-syncer.umd.js",
   "dependencies": {
-    "w-data-csv": "^1.0.82",
-    "wsemi": "^1.9.89"
+    "w-data-csv": "^1.0.83",
+    "wsemi": "^1.9.90"
   },
   "devDependencies": {
-    "w-orm-lowdb": "^1.0.90",
+    "w-orm-lowdb": "^1.0.91",
     "w-package-tools": "^1.1.33"
   },
   "scripts": {
