@@ -15,24 +15,19 @@ import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
 import fsReadText from 'wsemi/src/fsReadText.mjs'
 import fsWriteText from 'wsemi/src/fsWriteText.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import ot from 'dayjs'
 
 
 function readJson(fp) {
-    let rt = fsReadText(fp)
-    if (rt.error) {
-        throw new Error(rt.error)
-    }
-    return JSON.parse(rt.success)
+    let c = chkFsResult(fsReadText(fp), 'failed to read hash cache')
+    return JSON.parse(c)
 }
 
 
 function writeJson(fp, obj, opt = {}) {
     let j = JSON.stringify(obj)
-    let rt = fsWriteText(fp, j)
-    if (rt.error) {
-        throw new Error(rt.error)
-    }
+    chkFsResult(fsWriteText(fp, j), 'failed to write hash cache')
 }
 
 
@@ -284,7 +279,9 @@ let syncBy1To1 = async (opt = {}) => {
 
     }
     catch (err) {
-        srLogError({ event: `proc`, msg: getErrorMessage(err) })
+        //code, 檔案操作失敗之訊息為固定文字而不含系統錯誤碼, 錯誤帶字串code者併記
+        let code = get(err, 'code')
+        srLogError({ event: `proc`, msg: getErrorMessage(err), ...(isestr(code) ? { code } : {}) })
         bError = true
     }
 

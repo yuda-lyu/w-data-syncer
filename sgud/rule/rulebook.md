@@ -99,6 +99,43 @@
 - 測試:`test/sync-buffer-hist.test.mjs`(同一毫秒多輪各有獨立資料夾與狀態檔、命名格式與序號遞增、`numKeep` 保留最新而非最舊、換毫秒序號歸零且跨秒名稱序等於輪序、第 10 輪起序號補零不亂序、同一毫秒超過 1000 輪拋錯、失敗輪之半成品不混入後續輪、不沿用殘存狀態檔名、升版前 14 碼舊名稱先被淘汰、真實時鐘連跑 5 輪).以 `node:test` 之 `mock.timers`(只 mock `Date`)凍結時鐘以決定性製造同一毫秒.變異(`src` 副本,2026-10-31):M1 退回秒級命名、M2 只有毫秒無序號、M3 序號取首個空位、M4 序號忽略完成狀態檔、M5 序號不補零、M6 無溢位防護、M7 序號不比對毫秒前綴、M8 序號取最後者而非最大者——皆被擊殺.指令:`npm test`.
 - 測試(配對清理):`test/sync-buffer-hist.test.mjs` 之 `describe('pairing cleanup by name set')`(7 案:數量相等而集合不同、保留完整舊輪只清不完整者、資料夾多於狀態檔、狀態檔多於資料夾、不完整夾不得使完整輪被提早淘汰、混入不完整者時 `numKeep` 保留最新完整輪、完整配對不受影響;每案另斷言 `srLog.error` 無紀錄,即沿用含已刪者之舊清單不會走到不存在之資料夾).seed 以 14 碼舊名稱預先建立資料夾與狀態檔,排序上早於新名稱.變異與結果見該輪報告(2026-10-31,變異副本與工具為暫存、用畢即清;新測試全擊殺,動工前測試對還原整檔、`numKeep` 取清理前、清理後不更新清單、數量差閘門四項存活):還原整檔、不刪未完成資料夾、不刪孤立狀態檔、`numKeep` 取清理前資料夾數、清理後不更新清單、數量差閘門、資料夾比對錯用自身集合.
 
+## R-FSRESULT-01 wsemi 檔案函數之結果物件須檢查
+
+- 規則:wsemi 之檔案函數失敗時回傳 `{ error }` 而不拋錯,呼叫點依該步之性質二擇一,不丟棄結果,不自寫 `if (r.error) throw`:
+  - ①**失敗即中止**(其後步驟以該操作成功為前提):`chkFsResult(r, 固定訊息)`(wsemi 1.9.86 起;`package.json` 下限 `^1.9.87`).訊息為固定文字 `failed to <動作> <對象>`,不帶路徑與原錯誤訊息;系統錯誤碼在拋出之 `error.code`.
+  - ②**清理性刪除**(該項目本輪不論刪除成敗皆不採用,之後各輪重做):`chkFsResult` 後 catch 並記 `srLog.error`(固定訊息、`name`、有系統錯誤碼時 `code`),不中止本輪.
+  - 以 catch 記錄錯誤事件之處(`syncByBuffer` 之 `delHist`、`syncBy1To1`、`syncByNTo1`、`WDataSyncer`)併記字串 `code`;非字串之 `code` 不記.
+- 盤點指令:`git grep -nE "fs(ReadText|WriteText|CleanFolder|CopyFile|DeleteFile|DeleteFolder|CreateFolder)\b" -- src`(去 import 列);判準:各呼叫(含以函數值傳給 `delHist` 者)包於 `chkFsResult` 或經 `delHist` 為已套,`fsCreateFolder` 依下表為刻意不套,其餘裸呼叫為未套.
+
+| 站點(檔:函數) | 呼叫 | 判準 | 固定訊息 |
+|---|---|---|---|
+| `syncBy1To1.mjs` `readJson`/`writeJson` | `fsReadText`、`fsWriteText` | 已套① | `failed to read hash cache`、`failed to write hash cache` |
+| `syncByNTo1.mjs` `readJson`/`writeJson` | 同上 | 已套① | 同上 |
+| `syncByBuffer.mjs` `writeJson` | `fsWriteText`(儲存區 hash) | 已套① | `failed to write storage hash` |
+| `syncByBuffer.mjs` `readStorageHash` | `fsReadText` | 已套①(錯誤碼 `ENOENT` 與內容無法解析回 `null`,見 R-STORAGEHASH-01) | `failed to read storage hash` |
+| `syncByBuffer.mjs` `fsGetFiles` | `fsTreeFolder`(拋錯型,以 `chkFsResult({ error: err }, …)` 轉拋) | 已套① | `failed to list fdFromStorage` |
+| `syncByBuffer.mjs` 完成狀態檔 | `fsWriteText` | 已套①(無狀態檔之資料夾視為未完成,續行會刪除本輪下載檔並以舊資料同步) | `failed to write completion state file` |
+| `syncByBuffer.mjs` 暫存區清空 | `fsCleanFolder` | 已套①(殘留舊檔會進儲存區) | `failed to clean fdFromStorageTemp` |
+| `syncByBuffer.mjs` 暫存區複製 | `fsCopyFile` | 已套① | `failed to copy file to fdFromStorageTemp` |
+| `syncByBuffer.mjs` 配對清理與 `numKeep` 清理(共 4 處) | `fsDeleteFolder`、`fsDeleteFile` | 已套②(`delHist`;懸空連結自 wsemi 1.9.86 起回 error;指向資料夾之連結亦回 error,不跟進) | `failed to delete history folder`、`failed to delete completion state file` |
+| `sync*.mjs` 各資料夾之建立(共 9 處) | `fsCreateFolder` | 刻意不套:建立失敗於其後之列舉、寫入、清空、同步處呈現;hash 區為指向資料夾之目錄連結時建立回 error 而讀寫可用,加檢查會拒收該配置 | — |
+
+- 回傳 Promise 之 `fsSyncFolder`、`fsGetFileBasicHash` 以 reject 呈現,不屬本規則.
+- 路徑內外判定:本套件無此類站點(盤點:`git grep -nE "startsWith\(|path\.relative\(|isAbsolute\(" -- src`,唯一命中為 `genHistName` 之名稱前綴比對,非路徑判定).日後新增者用 wsemi `isPathInside`(嚴格版;基準夾本身亦為內時寫 `isPathInside(b, p) || path.relative(b, p) === ''`),不自寫分段或字串前綴比對.
+- 測試:`test/sync-fs-result.test.mjs`(各站點之固定訊息與 `code`、無系統錯誤碼時不設 `code`、中止時儲存區與快取不變、之後各輪回復;清理刪除之記錄與重試、目錄連結與懸空連結).故障以 `node:test` 之 `mock.method(fs, …)` 於指定路徑拋出(wsemi 經同一個 `fs` 物件呼叫).指令:`npm test`.
+
+## R-STORAGEHASH-01 `by-buffer` 之儲存區 hash 清單與儲存區實際內容一致,清單改變必回報
+
+- 規則(`useStorageHash` 為 true):
+  1. `hash.json` 列儲存區第 1 層各檔案之 `{ id, hash(md5) }`.
+  2. 每輪同步後計算實際內容並與 `hash.json` 所載比對:`b` 為「同步回傳值」或「兩者不同」,`b` 為真即重寫.故同步改動儲存區後任一步失敗(寫入、列舉、雜湊、行程中斷)者,下一輪由差異回報(`WDataSyncer` 發 `change-all`).寫入失敗之該輪仍拋錯.
+  3. `hash.json` 不存在者於**同步前**以儲存區現況建立,作為比對基準(首次寫入失敗亦比得出;僅啟用本選項或清單被移除時不因此回報);建立失敗即中止本輪而不同步.
+  4. `hash.json` 內容無法解析(寫入中斷)視為不同而重寫;讀取失敗(`ENOENT` 除外)拋 `failed to read storage hash`;同步已回報有異動之輪不讀.
+  5. 儲存區無法列舉(連結根、懸空連結、不存在、讀取失敗)拋 `failed to list fdFromStorage`,不輸出空清單;儲存區不支援連結根.
+  6. `fdFromStorageHash` 不得與 `fdFromStorage` 相同(清單檔會列入自身);程式不檢查.
+- 站點全集(盤點指令:`git grep -nE "fpHash|fsGetFiles|readStorageHash|calcHashs" -- src`):`src/syncByBuffer.mjs` 之 `fsGetFiles`、`writeJson`、`readStorageHash`、`calcHashs`、同步前建立、同步後比對與寫入.
+- 測試:`test/sync-buffer-hash.test.mjs`(連結根、懸空連結、列舉失敗;寫入失敗後下一輪回報且不重複、首次寫入失敗、同步前建立失敗、寫到一半、清單內容被改、自訂同步回傳 false、清單於同步中消失、讀取失敗;無故障各輪之回報;`WDataSyncer` 之 `change-all` 輪次)、`test/sync-buffer-levels.test.mjs` P1(只列第 1 層).指令:`npm test`.
+
 ## R-FSLEVEL-01 呼叫 wsemi 列舉函數須明給層數,不依賴預設
 
 - 規則:`fsTreeFolder`、`fsTreeFolderWithHash`、`fsGetFilesInFolder`、`fsGetFilesWithHashInFolder`、`fsGetFoldersInFolder`(含各 `*Core`)之第 2 參數為 `opt` 物件;wsemi 1.9.80 起 `opt.levelLimit` 為有效正整數才限層,**未給即窮舉全部層級**(舊版預設 1 層),第 2 參數給了而非物件(如舊寫法之數字)拋 `invalid opt: must be an object`.本套件之呼叫點一律明給 `{ levelLimit: n }`,不省略第 2 參數;`package.json` 之 `wsemi` 下限為 `^1.9.80`.

@@ -1,0 +1,610 @@
+import assert from 'assert'
+import fs from 'fs'
+import path from 'path'
+import { mock } from 'node:test'
+import map from 'lodash-es/map.js'
+import filter from 'lodash-es/filter.js'
+import sortBy from 'lodash-es/sortBy.js'
+import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
+import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
+import syncByBuffer from '../src/syncByBuffer.mjs'
+import syncBy1To1 from '../src/syncBy1To1.mjs'
+import syncByNTo1 from '../src/syncByNTo1.mjs'
+import WDataSyncer from '../src/WDataSyncer.mjs'
+import { createRecorder } from './tools/syncerTraceKit.mjs'
+
+
+//檔案操作失敗之處置: wsemi之檔案函數失敗時回傳{ error }而不拋錯, 各呼叫點須檢查
+//  「失敗即中止」之站點以固定訊息拋錯(系統錯誤碼設於code); 下載歷史之清理刪除失敗只記錄錯誤事件, 本輪照常完成
+//  以node:test之mock讓node之fs指定方法於指定路徑拋出帶code之系統錯誤(wsemi經同一個fs物件呼叫), 不依賴作業系統之權限或檔案占用
+describe('sync-fs-result', function() {
+
+    let fdRoot = './test/_tmp/sync-fs-result'
+
+    //links, 本案建立之目錄連結, 清除夾具前先拆除連結本身
+    let links = []
+
+    let clean = () => {
+        for (let fp of links) {
+            if (fs.lstatSync(fp, { throwIfNoEntry: false })) {
+                fs.rmSync(fp)
+            }
+        }
+        links = []
+        fsDeleteFolder(fdRoot)
+    }
+
+    beforeEach(function() {
+        clean()
+        fs.mkdirSync(fdRoot, { recursive: true })
+    })
+
+    afterEach(function() {
+        mock.restoreAll()
+        clean()
+    })
+
+    //norm, 路徑分隔字元一律'/'供比對
+    let norm = (fp) => String(fp).replaceAll('\\', '/')
+
+    //sysErr, 仿node之系統錯誤: 訊息帶路徑, 另有code
+    let sysErr = (code, fp) => {
+        return Object.assign(new Error(`${code}: operation failed, '${fp}'`), { code, path: fp })
+    }
+
+    //failOn, 令node之fs指定方法於符合match之路徑(第iArg個引數)拋錯, 其他路徑照常; code為null時拋不帶code之錯誤
+    let failOn = (method, match, code, iArg = 0) => {
+        let orig = fs[method]
+        let hit = { n: 0 }
+        mock.method(fs, method, function(...args) {
+            if (match(norm(args[iArg]))) {
+                hit.n++
+                throw code === null ? new Error(`failed at '${args[iArg]}'`) : sysErr(code, args[iArg])
+            }
+            return orig.apply(this, args)
+        })
+        return hit
+    }
+
+    let endsWith = (s) => (fp) => fp.endsWith(s)
+
+    //listFiles, 某夾第一層之檔案內容, 依名稱排序; 夾不存在為空字串
+    let snapshot = (fd) => {
+        if (!fs.existsSync(fd)) {
+            return ''
+        }
+        let vfps = sortBy(filter(fsTreeFolder(fd, { levelLimit: 1 }), { isFolder: false }), 'name')
+        return map(vfps, (v) => `${v.name}=${fs.readFileSync(v.path, 'utf8')}`).join(', ')
+    }
+
+    let listNames = (fd) => {
+        return sortBy(fs.readdirSync(fd))
+    }
+
+    //assertFsError, 拋出者為Error且訊息等於固定文字(不帶路徑), code等於系統錯誤碼(無系統錯誤碼者不設)
+    let assertFsError = (err, msg, code) => {
+        assert.strict.deepStrictEqual(err instanceof Error, true)
+        assert.strict.deepStrictEqual(err.message, msg)
+        assert.strict.deepStrictEqual(err.code, code)
+    }
+
+    let catchErr = async (pm) => {
+        let err = null
+        let ok = false
+        await pm.then(() => {
+            ok = true
+        }, (e) => {
+            err = e
+        })
+        assert.strict.deepStrictEqual(ok, false, 'expected a rejection')
+        return err
+    }
+
+    let mkLog = () => {
+        let errors = []
+        return {
+            errors,
+            srLog: {
+                info: () => {},
+                error: (e) => {
+                    errors.push(e)
+                },
+            },
+        }
+    }
+
+    //-------------------------------------------------------------------------
+
+    describe('by-1to1 and by-nto1: reading and writing the hash cache', function() {
+
+        //mkCase, 來源夾(a.txt、b.txt)、hash夾、目標夾與呼叫紀錄
+        let mkCase = (mode) => {
+            let fdBase = `${fdRoot}/${mode}`
+            let fdSrc = `${fdBase}/src`
+            let fdHash = `${fdBase}/hash`
+            let fdTar = `${fdBase}/tar`
+            fs.mkdirSync(fdSrc, { recursive: true })
+            fs.writeFileSync(`${fdSrc}/a.txt`, 'A1', 'utf8')
+            fs.writeFileSync(`${fdSrc}/b.txt`, 'B1', 'utf8')
+            let calls = []
+            let lg = mkLog()
+            let opt = {
+                fdFromStorageTempHash: fdHash,
+                funGetVfpsSrc: async () => {
+                    return sortBy(filter(fsTreeFolder(fdSrc, { levelLimit: 1 }), { isFolder: false }), 'name')
+                },
+                srLog: lg.srLog,
+            }
+            if (mode === 'by-1to1') {
+                opt = {
+                    ...opt,
+                    fdSrcStorage: fdSrc,
+                    fdSelfStorage: fdTar,
+                    funProc: async ({ fn }, type) => {
+                        calls.push(`${type}:${fn}`)
+                    },
+                    funRemove: async ({ fn }) => {
+                        calls.push(`remove:${fn}`)
+                    },
+                    funPreEnd: async () => {
+                        calls.push('preEnd')
+                    },
+                }
+            }
+            else {
+                opt = {
+                    ...opt,
+                    funProc: async (r) => {
+                        calls.push(`add:${map(r.add, 'id').join('|')} diff:${map(r.diff, 'id').join('|')}`)
+                    },
+                }
+            }
+            let run = () => (mode === 'by-1to1' ? syncBy1To1(opt) : syncByNTo1(opt))
+            return { fdSrc, fdHash, calls, errors: lg.errors, run }
+        }
+
+        for (let mode of ['by-1to1', 'by-nto1']) {
+
+            let sentAll = mode === 'by-1to1' ? ['add:a.txt', 'add:b.txt', 'preEnd'] : ['add:a.txt|b.txt diff:']
+            let sentModB = mode === 'by-1to1' ? ['modify:b.txt', 'preEnd'] : ['add: diff:b.txt']
+
+            for (let code of ['EPERM', null]) {
+
+                it(`${mode}: should log the fixed message ${code ? `with code ${code}` : 'without a code'} and send nothing when the hash cache cannot be read`, async function() {
+                    let c = mkCase(mode)
+                    assert.strict.deepStrictEqual((await c.run()).bErr, false)
+                    let hash1 = fs.readFileSync(`${c.fdHash}/hash.json`, 'utf8')
+                    fs.writeFileSync(`${c.fdSrc}/b.txt`, 'B2', 'utf8')
+                    c.calls.length = 0
+
+                    let hit = failOn('readFileSync', endsWith('/hash/hash.json'), code)
+                    let rr = await c.run()
+                    mock.restoreAll()
+
+                    //讀取失敗: 本輪中止, 固定訊息, 不呼叫任何使用端回呼, 快取不變
+                    assert.strict.deepStrictEqual(hit.n, 1)
+                    assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+                    let entry = { event: 'proc', msg: 'failed to read hash cache' }
+                    assert.strict.deepStrictEqual(c.errors, [code ? { ...entry, code } : entry])
+                    assert.strict.deepStrictEqual(c.calls, [])
+                    assert.strict.deepStrictEqual(fs.readFileSync(`${c.fdHash}/hash.json`, 'utf8'), hash1)
+
+                    //下一輪對舊快取比對, 變更不遺失
+                    assert.strict.deepStrictEqual((await c.run()).bErr, false)
+                    assert.strict.deepStrictEqual(c.calls, sentModB)
+                })
+
+            }
+
+            for (let code of ['ENOSPC', null]) {
+
+                it(`${mode}: should log the fixed message ${code ? `with code ${code}` : 'without a code'} and resend next round when the hash cache cannot be written`, async function() {
+                    let c = mkCase(mode)
+
+                    let hit = failOn('writeFileSync', endsWith('/hash/hash.json'), code)
+                    let rr = await c.run()
+                    mock.restoreAll()
+
+                    assert.strict.deepStrictEqual(hit.n, 1)
+                    assert.strict.deepStrictEqual(rr.bErr, true)
+                    let entry = { event: 'proc', msg: 'failed to write hash cache' }
+                    assert.strict.deepStrictEqual(c.errors, [code ? { ...entry, code } : entry])
+                    assert.strict.deepStrictEqual(c.calls, sentAll)
+                    assert.strict.deepStrictEqual(fs.existsSync(`${c.fdHash}/hash.json`), false)
+
+                    //下一輪重送, 快取寫入
+                    c.calls.length = 0
+                    assert.strict.deepStrictEqual((await c.run()).bErr, false)
+                    assert.strict.deepStrictEqual(c.calls, sentAll)
+                    assert.strict.deepStrictEqual(fs.existsSync(`${c.fdHash}/hash.json`), true)
+                })
+
+            }
+
+            it(`${mode}: should add no code to the log entry when the error of the caller carries a non-string code`, async function() {
+                let c = mkCase(mode)
+                let lg = mkLog()
+                let opt = {
+                    fdSrcStorage: c.fdSrc,
+                    fdFromStorageTempHash: c.fdHash,
+                    fdSelfStorage: `${fdRoot}/${mode}/tar`,
+                    funGetVfpsSrc: async () => {
+                        throw Object.assign(new Error('list failed'), { code: 11000 })
+                    },
+                    srLog: lg.srLog,
+                }
+                let rr = await (mode === 'by-1to1' ? syncBy1To1(opt) : syncByNTo1(opt))
+                assert.strict.deepStrictEqual(rr.bErr, true)
+                assert.strict.deepStrictEqual(lg.errors, [{ event: 'proc', msg: 'list failed' }])
+            })
+
+        }
+
+    })
+
+    //-------------------------------------------------------------------------
+
+    //mkBuf, by-buffer之夾具: 各資料夾、log與一輪之執行
+    let mkBuf = (extra = {}) => {
+        let fd = {
+            hists: `${fdRoot}/hists`,
+            states: `${fdRoot}/states`,
+            temp: `${fdRoot}/temp`,
+            storage: `${fdRoot}/storage`,
+            hash: `${fdRoot}/hash`,
+        }
+        let lg = mkLog()
+        let opt = {
+            fdFromStorageTempHists: fd.hists,
+            fdFromStorageTempHistStates: fd.states,
+            fdFromStorageTemp: fd.temp,
+            fdFromStorage: fd.storage,
+            fdFromStorageHash: fd.hash,
+            srLog: lg.srLog,
+            ...extra,
+        }
+        //run, 本輪下載files(檔名->內容)
+        let run = (files) => {
+            return syncByBuffer(async (fdDw) => {
+                for (let [fn, c] of Object.entries(files)) {
+                    fs.writeFileSync(`${fdDw}/${fn}`, c, 'utf8')
+                }
+                return []
+            }, opt)
+        }
+        return { ...fd, errors: lg.errors, opt, run }
+    }
+
+    describe('by-buffer: a failed file operation stops the round', function() {
+
+        for (let code of ['EPERM', null]) {
+
+            it(`should reject with the fixed message ${code ? `and code ${code}` : 'and no code'} when the storage hash cannot be written`, async function() {
+                let c = mkBuf({ useStorageHash: true })
+
+                let hit = failOn('writeFileSync', endsWith('/hash/hash.json'), code)
+                let err = await catchErr(c.run({ 'a.txt': 'A1' }))
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assertFsError(err, 'failed to write storage hash', code === null ? undefined : code)
+                assert.strict.deepStrictEqual(fs.existsSync(`${c.hash}/hash.json`), false)
+            })
+
+            it(`should reject with the fixed message ${code ? `and code ${code}` : 'and no code'} when a file cannot be copied to the temporary folder`, async function() {
+                let c = mkBuf()
+                await c.run({ 'a.txt': 'A1' })
+
+                let hit = failOn('copyFileSync', (fp) => fp.includes('/temp/'), code, 1)
+                let err = await catchErr(c.run({ 'a.txt': 'A2' }))
+                mock.restoreAll()
+
+                //複製失敗即中止, 儲存區維持上一輪內容
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assertFsError(err, 'failed to copy file to fdFromStorageTemp', code === null ? undefined : code)
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A1')
+            })
+
+            it(`should reject with the fixed message ${code ? `and code ${code}` : 'and no code'} when the completion state file cannot be written, keeping the storage as it was`, async function() {
+                let c = mkBuf()
+                await c.run({ 'a.txt': 'A1' })
+
+                let hit = failOn('writeFileSync', (fp) => fp.includes('/states/'), code)
+                let err = await catchErr(c.run({ 'a.txt': 'A2', 'b.txt': 'B1' }))
+                mock.restoreAll()
+
+                //不得續行: 否則本輪下載之資料夾被當作未完成而刪除, 並以舊資料同步且回報成功
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assertFsError(err, 'failed to write completion state file', code === null ? undefined : code)
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A1')
+                assert.strict.deepStrictEqual(listNames(c.hists).length, 2)
+                assert.strict.deepStrictEqual(listNames(c.states).length, 1)
+
+                //下一輪: 失敗輪之資料夾無完成狀態檔而清除, 正常同步
+                await c.run({ 'c.txt': 'C1' })
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A1, c.txt=C1')
+                assert.strict.deepStrictEqual(listNames(c.hists).length, 2)
+                assert.strict.deepStrictEqual(listNames(c.hists), listNames(c.states))
+                assert.strict.deepStrictEqual(c.errors, [])
+            })
+
+            it(`should reject with the fixed message ${code ? `and code ${code}` : 'and no code'} when the temporary folder cannot be cleaned, so a stale file does not reach the storage`, async function() {
+                let c = mkBuf({ numKeep: 1 })
+                await c.run({ 'a.txt': 'A1' })
+
+                let hit = failOn('unlinkSync', endsWith('/temp/a.txt'), code)
+                let err = await catchErr(c.run({ 'b.txt': 'B1' }))
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assertFsError(err, 'failed to clean fdFromStorageTemp', code === null ? undefined : code)
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A1')
+
+                //下一輪清空成功, 儲存區只剩保留輪之檔
+                await c.run({ 'c.txt': 'C1' })
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'c.txt=C1')
+            })
+
+        }
+
+        it(`should reject at the cleaning step when fdFromStorageTemp is a file, even if the round downloads nothing`, async function() {
+            let c = mkBuf()
+            fs.writeFileSync(c.temp, 'x', 'utf8')
+
+            let err = await catchErr(c.run({}))
+
+            assertFsError(err, 'failed to clean fdFromStorageTemp', undefined)
+            assert.strict.deepStrictEqual(fs.readFileSync(c.temp, 'utf8'), 'x')
+            assert.strict.deepStrictEqual(fs.existsSync(c.storage) ? fs.readdirSync(c.storage) : [], [])
+        })
+
+        it(`should reject at the cleaning step when fdFromStorageTemp is a dangling link`, async function() {
+            let c = mkBuf()
+            let fdGone = `${fdRoot}/gone`
+            fs.mkdirSync(fdGone)
+            fs.symlinkSync(path.resolve(fdGone), c.temp, 'junction')
+            links.push(c.temp)
+            fs.rmdirSync(fdGone)
+
+            let err = await catchErr(c.run({ 'a.txt': 'A1' }))
+
+            assertFsError(err, 'failed to clean fdFromStorageTemp', undefined)
+            assert.strict.deepStrictEqual(fs.existsSync(fdGone), false)
+        })
+
+    })
+
+    //-------------------------------------------------------------------------
+
+    //下載歷史之清理刪除失敗: 該項目本輪已不採用, 本輪照常完成並記錄錯誤事件, 之後各輪再清除
+    describe('by-buffer: a failed clean-up of the download history is logged and does not stop the round', function() {
+
+        let nameA = '20200101000001'
+        let nameB = '20200101000002'
+
+        let entry = (name, msg, code) => {
+            let e = { event: 'proc-numKeep-fromStorageTempHists', name, msg }
+            return code ? { ...e, code } : e
+        }
+
+        let msgFd = 'failed to delete history folder'
+        let msgFp = 'failed to delete completion state file'
+
+        let seedFolder = (c, name, fn, v) => {
+            fs.mkdirSync(`${c.hists}/${name}`, { recursive: true })
+            fs.writeFileSync(`${c.hists}/${name}/${fn}`, v, 'utf8')
+        }
+
+        let seedState = (c, name) => {
+            fs.mkdirSync(c.states, { recursive: true })
+            fs.writeFileSync(`${c.states}/${name}`, 'done', 'utf8')
+        }
+
+        for (let code of ['EBUSY', null]) {
+
+            it(`pairing: should log ${code ? `code ${code}` : 'no code'} for an unfinished folder that cannot be deleted, keep its files out of the storage, and delete it later`, async function() {
+                let c = mkBuf()
+                seedFolder(c, nameB, 'partial.txt', 'PARTIAL')
+
+                let hit = failOn('rmSync', endsWith(`/hists/${nameB}`), code)
+                let rr = await c.run({ 'r.txt': 'R1' })
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assert.strict.deepStrictEqual(rr, { b: true })
+                assert.strict.deepStrictEqual(c.errors, [entry(nameB, msgFd, code)])
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
+                assert.strict.deepStrictEqual(listNames(c.hists).includes(nameB), true)
+
+                c.errors.length = 0
+                await c.run({ 's.txt': 'S1' })
+                assert.strict.deepStrictEqual(c.errors, [])
+                assert.strict.deepStrictEqual(listNames(c.hists).includes(nameB), false)
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1, s.txt=S1')
+            })
+
+            it(`pairing: should log ${code ? `code ${code}` : 'no code'} for an orphan state file that cannot be deleted, and delete it later`, async function() {
+                let c = mkBuf()
+                seedState(c, nameA)
+
+                let hit = failOn('unlinkSync', endsWith(`/states/${nameA}`), code)
+                let rr = await c.run({ 'r.txt': 'R1' })
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assert.strict.deepStrictEqual(rr, { b: true })
+                assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp, code)])
+                assert.strict.deepStrictEqual(listNames(c.states).includes(nameA), true)
+
+                c.errors.length = 0
+                await c.run({ 's.txt': 'S1' })
+                assert.strict.deepStrictEqual(c.errors, [])
+                assert.strict.deepStrictEqual(listNames(c.states).includes(nameA), false)
+            })
+
+            it(`numKeep: should log ${code ? `code ${code}` : 'no code'} for an evicted folder that cannot be deleted, keep its files out of the storage, and delete it later`, async function() {
+                let c = mkBuf({ numKeep: 1 })
+                seedFolder(c, nameA, 'a.txt', 'A')
+                seedState(c, nameA)
+
+                let hit = failOn('rmSync', endsWith(`/hists/${nameA}`), code)
+                let rr = await c.run({ 'r.txt': 'R1' })
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assert.strict.deepStrictEqual(rr, { b: true })
+                assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFd, code)])
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
+                assert.strict.deepStrictEqual(listNames(c.hists).includes(nameA), true)
+                assert.strict.deepStrictEqual(listNames(c.states).includes(nameA), false)
+
+                c.errors.length = 0
+                await c.run({ 's.txt': 'S1' })
+                assert.strict.deepStrictEqual(c.errors, [])
+                assert.strict.deepStrictEqual(listNames(c.hists).includes(nameA), false)
+                assert.strict.deepStrictEqual(snapshot(c.storage), 's.txt=S1')
+            })
+
+            it(`numKeep: should log ${code ? `code ${code}` : 'no code'} for an evicted state file that cannot be deleted, and delete it later`, async function() {
+                let c = mkBuf({ numKeep: 1 })
+                seedFolder(c, nameA, 'a.txt', 'A')
+                seedState(c, nameA)
+
+                let hit = failOn('unlinkSync', endsWith(`/states/${nameA}`), code)
+                let rr = await c.run({ 'r.txt': 'R1' })
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.n, 1)
+                assert.strict.deepStrictEqual(rr, { b: true })
+                assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp, code)])
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
+                assert.strict.deepStrictEqual(listNames(c.states).includes(nameA), true)
+
+                c.errors.length = 0
+                await c.run({ 's.txt': 'S1' })
+                assert.strict.deepStrictEqual(c.errors, [])
+                assert.strict.deepStrictEqual(listNames(c.states).includes(nameA), false)
+            })
+
+        }
+
+        it(`numKeep: should keep an evicted round out of the storage when neither its folder nor its state file can be deleted, and delete both later`, async function() {
+            let c = mkBuf({ numKeep: 1 })
+            seedFolder(c, nameA, 'a.txt', 'A')
+            seedState(c, nameA)
+
+            failOn('rmSync', endsWith(`/hists/${nameA}`), 'EBUSY')
+            failOn('unlinkSync', endsWith(`/states/${nameA}`), 'EPERM')
+            await c.run({ 'r.txt': 'R1' })
+            mock.restoreAll()
+
+            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFd, 'EBUSY'), entry(nameA, msgFp, 'EPERM')])
+            assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
+
+            c.errors.length = 0
+            await c.run({ 's.txt': 'S1' })
+            assert.strict.deepStrictEqual(c.errors, [])
+            assert.strict.deepStrictEqual(listNames(c.hists).includes(nameA), false)
+            assert.strict.deepStrictEqual(listNames(c.states).includes(nameA), false)
+            assert.strict.deepStrictEqual(snapshot(c.storage), 's.txt=S1')
+        })
+
+        it(`should log a dangling link in the state folder that cannot be deleted as a file, in every round, and finish the round`, async function() {
+            let c = mkBuf()
+            let fdGone = `${fdRoot}/gone`
+            let fpLink = `${c.states}/${nameA}`
+            fs.mkdirSync(fdGone)
+            fs.mkdirSync(c.states, { recursive: true })
+            fs.symlinkSync(path.resolve(fdGone), fpLink, 'junction')
+            links.push(fpLink)
+            fs.rmdirSync(fdGone)
+
+            let rr = await c.run({ 'r.txt': 'R1' })
+            assert.strict.deepStrictEqual(rr, { b: true })
+            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp)])
+            assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
+
+            c.errors.length = 0
+            await c.run({ 's.txt': 'S1' })
+            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp)])
+        })
+
+        it(`should log an unfinished history entry that is a link to a folder, leave the link target untouched and keep its files out of the storage`, async function() {
+            let c = mkBuf()
+            let fdOut = `${fdRoot}/outside`
+            let fpLink = `${c.hists}/${nameB}`
+            fs.mkdirSync(fdOut)
+            fs.writeFileSync(`${fdOut}/ext.txt`, 'EXT', 'utf8')
+            fs.mkdirSync(c.hists, { recursive: true })
+            fs.symlinkSync(path.resolve(fdOut), fpLink, 'junction')
+            links.push(fpLink)
+
+            let rr = await c.run({ 'r.txt': 'R1' })
+
+            assert.strict.deepStrictEqual(rr, { b: true })
+            assert.strict.deepStrictEqual(c.errors, [entry(nameB, msgFd)])
+            assert.strict.deepStrictEqual(snapshot(fdOut), 'ext.txt=EXT')
+            assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
+        })
+
+    })
+
+    //-------------------------------------------------------------------------
+
+    describe('WDataSyncer by-buffer: the error of a failed file operation', function() {
+
+        it(`should emit an error carrying the fixed message and code, and log both`, async function() {
+            let c = mkBuf()
+            let rec = createRecorder()
+            let errs = []
+
+            failOn('copyFileSync', (fp) => fp.includes('/temp/'), 'EBUSY', 1)
+            let ev = WDataSyncer('by-buffer', {
+                ...c.opt,
+                funGetFiles: async (fdDw) => {
+                    fs.writeFileSync(`${fdDw}/a.txt`, 'A1', 'utf8')
+                    return []
+                },
+                timeInterval: 20,
+                onTrace: rec.onTrace,
+            })
+            ev.on('error', (e) => errs.push(e))
+
+            try {
+                let fail = await rec.next((e) => e.type === 'fail', 'fail')
+                ev.clear()
+                assert.strict.deepStrictEqual(fail.msg, 'failed to copy file to fdFromStorageTemp')
+                assertFsError(errs[0], 'failed to copy file to fdFromStorageTemp', 'EBUSY')
+                assert.strict.deepStrictEqual(c.errors[0], { event: 'compareAndSync', msg: 'failed to copy file to fdFromStorageTemp', code: 'EBUSY' })
+            }
+            finally {
+                ev.clear()
+            }
+        })
+
+        it(`should add no code to the log entry when the error carries a non-string code`, async function() {
+            let c = mkBuf()
+            let rec = createRecorder()
+            let ev = WDataSyncer('by-buffer', {
+                ...c.opt,
+                funGetFiles: async () => {
+                    throw Object.assign(new Error('download failed'), { code: 11000 })
+                },
+                timeInterval: 20,
+                onTrace: rec.onTrace,
+            })
+            ev.on('error', () => {})
+
+            try {
+                await rec.next((e) => e.type === 'fail', 'fail')
+                ev.clear()
+                assert.strict.deepStrictEqual(c.errors[0], { event: 'compareAndSync', msg: 'download failed' })
+            }
+            finally {
+                ev.clear()
+            }
+        })
+
+    })
+
+})

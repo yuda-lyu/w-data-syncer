@@ -1,14 +1,14 @@
 {
   "name": "w-data-syncer",
-  "version": "1.0.94",
+  "version": "1.0.95",
   "main": "dist/w-data-syncer.umd.js",
   "dependencies": {
     "w-data-csv": "^1.0.81",
-    "wsemi": "^1.9.87"
+    "wsemi": "^1.9.89"
   },
   "devDependencies": {
     "w-orm-lowdb": "^1.0.89",
-    "w-package-tools": "^1.1.32"
+    "w-package-tools": "^1.1.33"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

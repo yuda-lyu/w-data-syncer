@@ -7,6 +7,7 @@ import size from 'lodash-es/size.js'
 import sortBy from 'lodash-es/sortBy.js'
 import take from 'lodash-es/take.js'
 import takeRight from 'lodash-es/takeRight.js'
+import isEqual from 'lodash-es/isEqual.js'
 import cint from 'wsemi/src/cint.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
@@ -14,7 +15,7 @@ import isfun from 'wsemi/src/isfun.mjs'
 import isint from 'wsemi/src/isint.mjs'
 import nowms2strp from 'wsemi/src/nowms2strp.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
-import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsCleanFolder from 'wsemi/src/fsCleanFolder.mjs'
@@ -24,7 +25,9 @@ import fsCopyFile from 'wsemi/src/fsCopyFile.mjs'
 import fsSyncFolder from 'wsemi/src/fsSyncFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsWriteText from 'wsemi/src/fsWriteText.mjs'
+import fsReadText from 'wsemi/src/fsReadText.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import ot from 'dayjs'
 
 
@@ -34,7 +37,8 @@ function fsGetFiles(fd, levelLimit = 1) {
         vfps = fsTreeFolder(fd, { levelLimit })
     }
     catch (err) {
-        // console.log(err)
+        //列舉失敗(儲存區為連結、不存在或無法讀取)即中止本輪, 不以空清單代替; 有系統錯誤碼者設於code
+        chkFsResult({ error: err }, 'failed to list fdFromStorage')
     }
     vfps = filter(vfps, { isFolder: false })
     vfps = map(vfps, (v) => {
@@ -48,9 +52,22 @@ function fsGetFiles(fd, levelLimit = 1) {
 
 function writeJson(fp, obj, opt = {}) {
     let j = JSON.stringify(obj)
-    let rt = fsWriteText(fp, j)
-    if (rt.error) {
-        throw new Error(rt.error)
+    chkFsResult(fsWriteText(fp, j), 'failed to write storage hash')
+}
+
+
+//readStorageHash, 讀取儲存區hash檔所載清單: 檔案不存在或內容無法解析(如前次寫入中斷)回null, 即視為與實際內容不同; 其他讀取失敗拋固定訊息
+function readStorageHash(fp) {
+    let rt = fsReadText(fp)
+    if (get(rt, 'error.code') === 'ENOENT') {
+        return null
+    }
+    let c = chkFsResult(rt, 'failed to read storage hash')
+    try {
+        return JSON.parse(c)
+    }
+    catch (err) {
+        return null
     }
 }
 
@@ -227,10 +244,10 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
         srLogInfo({ event: `proc-getFiles`, msg: 'done' })
     }
 
-    //已完成下載時儲存狀態
+    //已完成下載時儲存狀態, 寫入失敗即中止本輪: 無完成狀態檔之資料夾視為未完成, 續行會刪除本輪下載之檔案並以舊資料同步
     if (true) {
         let fp = `${fdFromStorageTempHistStates}/${fdn}` //此為檔案
-        fsWriteText(fp, 'done')
+        chkFsResult(fsWriteText(fp, 'done'), 'failed to write completion state file')
     }
 
     //vfds, vfpsState
@@ -251,6 +268,16 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
         vfpsState = sortBy(vfpsState, 'name') //與vfds同基準升序, 保持兩者對應一致
         // console.log('vfpsState', vfpsState, size(vfpsState))
 
+        //delHist, 刪除下載歷史區之資料夾或完成狀態檔, 失敗時記錄錯誤事件而不中止本輪: 該項目本輪不論刪除成敗皆不採用, 仍存在者由之後各輪之同一比對與numKeep再次刪除
+        let delHist = (funDel, v, msg) => {
+            try {
+                chkFsResult(funDel(v.path), msg)
+            }
+            catch (err) {
+                srLogError({ event: `proc-numKeep-fromStorageTempHists`, name: v.name, msg: err.message, ...(isestr(err.code) ? { code: err.code } : {}) })
+            }
+        }
+
         //以名稱集合逐一對應, 清除下載未完成之時間資料夾(無完成狀態檔)與無時間資料夾之完成狀態檔, 不以兩者數量差判斷(數量相同而集合不同時亦須清除)
         if (true) {
 
@@ -265,7 +292,7 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
                 if (kpState.has(v.name)) {
                     return true
                 }
-                fsDeleteFolder(v.path)
+                delHist(fsDeleteFolder, v, 'failed to delete history folder')
                 return false
             })
 
@@ -274,7 +301,7 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
                 if (kpFd.has(v.name)) {
                     return true
                 }
-                fsDeleteFile(v.path)
+                delHist(fsDeleteFile, v, 'failed to delete completion state file')
                 return false
             })
 
@@ -300,10 +327,10 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
 
             //fsDeleteFolder, fsDeleteFile
             each(vfdsDel, (vfdDel) => {
-                fsDeleteFolder(vfdDel.path)
+                delHist(fsDeleteFolder, vfdDel, 'failed to delete history folder')
             })
             each(vfpsStateDel, (vfpStateDel) => {
-                fsDeleteFile(vfpStateDel.path)
+                delHist(fsDeleteFile, vfpStateDel, 'failed to delete completion state file')
             })
 
             //更新為最近n次下載時間資料夾與完成狀態檔案
@@ -350,19 +377,43 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
     if (true) {
         srLogInfo({ event: `proc-copyFile-fromStorageTempHists-to-fromStorageTemp`, msg: 'start...' })
 
-        //fsCleanFolder
-        fsCleanFolder(fdFromStorageTemp)
+        //fsCleanFolder, 清空失敗即中止本輪, 否則暫存區殘留之舊檔會被同步至儲存區
+        chkFsResult(fsCleanFolder(fdFromStorageTemp), 'failed to clean fdFromStorageTemp')
 
         //fsCopyFile
         each(kpFile, (fpSrc, name) => {
             let fpTar = `${fdFromStorageTemp}/${name}`
-            let rc = fsCopyFile(fpSrc, fpTar)
-            if (rc.error) {
-                throw new Error(rc.error)
-            }
+            chkFsResult(fsCopyFile(fpSrc, fpTar), 'failed to copy file to fdFromStorageTemp')
         })
 
         srLogInfo({ event: `proc-copyFile-fromStorageTempHists-to-fromStorageTemp`, msg: 'done' })
+    }
+
+    //calcHashs
+    let calcHashs = async() => {
+
+        //fsGetFiles
+        let vfps = fsGetFiles(fdFromStorage, 1)
+
+        //hashs
+        let hashs = []
+        await pmSeries(vfps, async(v) => {
+            let hash = await fsGetFileBasicHash(v.path, { type: 'md5' })
+            hashs.push({
+                id: v.name,
+                hash,
+            })
+        })
+
+        return hashs
+    }
+
+    //fpHash, 儲存區hash檔
+    let fpHash = `${fdFromStorageHash}/hash.json`
+
+    //hash檔尚不存在者, 於同步前以儲存區現況建立, 作為同步後比對之基準: 本輪同步後寫入失敗時, 下一輪仍比得出差異
+    if (useStorageHash && !fsExists(fpHash)) {
+        writeJson(fpHash, await calcHashs())
     }
 
     //bChange
@@ -389,37 +440,18 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
         srLogInfo({ event: `proc-syncFolder-fromStorageTemp-to-fromStorage`, msg: 'done' })
     }
 
-    //calcHashs
-    let calcHashs = async() => {
-
-        //fsGetFiles
-        let vfps = fsGetFiles(fdFromStorage, 1)
-
-        //hashs
-        let hashs = []
-        await pmSeries(vfps, async(v) => {
-            let hash = await fsGetFileBasicHash(v.path, { type: 'md5' })
-            hashs.push({
-                id: v.name,
-                hash,
-            })
-        })
-
-        return hashs
-    }
-
     //寫出hash
     if (useStorageHash) {
         srLogInfo({ event: `proc-calcHash-fromStorage-to-fromStorageHash`, msg: 'start...' })
 
-        //fpHash
-        let fpHash = `${fdFromStorageHash}/hash.json`
+        //hashs, 儲存區實際內容
+        let hashs = await calcHashs()
+
+        //bChange, 本輪同步有異動, 或實際內容與hash檔所載不同(之前之輪同步後寫入失敗, 其異動尚未回報)
+        bChange = bChange || !isEqual(readStorageHash(fpHash), hashs)
 
         //check
-        if (!fsIsFile(fpHash) || bChange) {
-
-            //hashs
-            let hashs = await calcHashs()
+        if (bChange) {
 
             //writeJson
             writeJson(fpHash, hashs)
