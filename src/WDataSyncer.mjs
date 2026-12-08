@@ -1,6 +1,7 @@
 import get from 'lodash-es/get.js'
 import size from 'lodash-es/size.js'
 import evem from 'wsemi/src/evem.mjs'
+import evEmit from 'wsemi/src/evEmit.mjs'
 import genPm from 'wsemi/src/genPm.mjs'
 import ispint from 'wsemi/src/ispint.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
@@ -17,6 +18,8 @@ import syncByNTo1 from './syncByNTo1.mjs'
 
 /**
  * 資料單向同步程序
+ *
+ * 事件監聽器出錯：資料事件(insert、save、del、add、modify、remove、change、change-all)之監聽器逐一呼叫(wsemi evEmit)，某監聽器同步拋錯或其回傳之原生 Promise 被 reject 時，同輪其後之事件照發，同一事件之其餘監聽器亦照呼叫(等待型事件之同步拋錯除外，見下)；每個出錯各記一次錯誤事件(srLog.error，event 為 compareAndSync)、通知 trace 之 'fail' 並發送 error 事件(帶原始拋出值)，該輪 done 之 ok 為 false(reject 於該輪結束後才發生者不改該輪已回報之結果，亦不影響其後之輪)。等待監聽器之事件(waitEmitInsert 等為 true，監聽器第 2 參數為 pm)為回覆型：某監聽器同步拋錯即不再呼叫該事件之其餘監聽器；拋錯或 reject 即以該錯誤 reject pm 而結束等待，惟監聽器已先回覆者以其回覆為準(以尚未落定之 Promise 回覆者，仍等它落定)。監聽器回傳 pm 本身者，pm 被 reject 亦視同其出錯(同一拋出值因而可能通報兩次)。該事件無監聽器時不等待。error 事件之監聽器出錯時其餘照呼叫，不再發 error 事件，只由 wsemi 以 console.error 輸出固定詞彙與錯誤類型。未給 srLog 且無 error 監聽器時，監聽器之出錯不會有任何輸出(給 onTrace 者仍有 'fail' 通知)
  * @param {String} mode - 同步模式，可選 'by-orm'、'by-buffer'、'by-1to1'、'by-nto1'
  * @param {Object} opt - 設定物件，除下列參數外，其餘設定會傳遞給對應模式的同步函數
  * @param {Object} [opt.src] - mode='by-orm' 時之資料來源，需提供 select 函數 (async)
@@ -36,7 +39,7 @@ import syncByNTo1 from './syncByNTo1.mjs'
  * @param {boolean} [opt.waitEmitChange=false] - 發送 change 事件時是否等待監聽器 resolve
  * @param {boolean} [opt.waitEmitChangeAll=false] - 發送 change-all 事件時是否等待監聽器 resolve
  * @param {Object} [opt.srLog=null] - log 器，需提供 info、error 函數；錯誤紀錄之錯誤帶字串 code 者(如系統錯誤碼)併記於 code 欄
- * @param {Function} [opt.onTrace=null] - 觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次計時觸發(含 n 為累計第幾次觸發自 1 起，locked 為上一輪尚未結束而跳過本輪，為 true 時不會有後續 begin)；'begin' 時為一輪同步開始(含 round 為第幾輪自 1 起，只計實際執行之輪，跳過者不計)；'emit' 時為即將發送一個事件(含 round，name 為事件名稱 'insert'、'save'、'del'、'add'、'modify'、'remove'、'change'、'change-all'，kind 為 name 是 'change' 時之 type 否則為 null，size 為該事件 items 筆數，name 是 'change-all' 時為 null)；'fail' 時為一輪同步出錯且即將發送 error 事件(含 round，msg 為錯誤訊息字串，不傳出 Error 物件，請由 error 事件取得)；'done' 時為一輪同步結束且鎖已釋放(含 round，ok 為是否未出錯，b 為該輪是否有異動，bErr 為同步函數是否回報錯誤旗標)；'clear' 時為 clear 被呼叫(僅首次)。clear 後不再通知任何事件，進行中之輪的後續事件亦然。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響同步，預設 null
+ * @param {Function} [opt.onTrace=null] - 觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次計時觸發(含 n 為累計第幾次觸發自 1 起，locked 為上一輪尚未結束而跳過本輪，為 true 時不會有後續 begin)；'begin' 時為一輪同步開始(含 round 為第幾輪自 1 起，只計實際執行之輪，跳過者不計)；'emit' 時為即將發送一個事件(含 round，name 為事件名稱 'insert'、'save'、'del'、'add'、'modify'、'remove'、'change'、'change-all'，kind 為 name 是 'change' 時之 type 否則為 null，size 為該事件 items 筆數，name 是 'change-all' 時為 null)；'fail' 時為一輪同步出錯(含資料事件監聽器出錯)且即將發送 error 事件(含 round，msg 為錯誤訊息字串，不傳出 Error 物件，請由 error 事件取得；一輪內可能有多個，監聽器之 reject 亦可能晚於該輪之 done)；'done' 時為一輪同步結束且鎖已釋放(含 round，ok 為是否未出錯，b 為該輪是否有異動，bErr 為同步函數是否回報錯誤旗標)；'clear' 時為 clear 被呼叫(僅首次)。clear 後不再通知任何事件，進行中之輪的後續事件亦然。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響同步，預設 null
  * @returns {EventEmitter} 回傳事件發送器並提供 clear 函數停止同步。mode='by-orm' 可監聽 insert、save、del、change、change-all 事件；mode='by-buffer' 可監聽 change-all 事件；mode='by-1to1' 或 'by-nto1' 可監聽 add、modify、remove、change、change-all 事件；各模式皆可監聽 error 事件
  */
 function WDataSyncer(mode, opt = {}) {
@@ -121,7 +124,22 @@ function WDataSyncer(mode, opt = {}) {
     //ev
     let ev = evem()
 
-    //emitWait
+    //reportError, 一輪同步之錯誤(同步流程拋錯, 或資料事件監聽器之同步拋錯與回傳之Promise被reject): 該輪記為失敗, 記錄錯誤事件, 通知trace並發送error事件.
+    //  inf與rd為出錯者所屬那一輪之結果物件與序號(監聽器之reject可能於該輪結束後才發生, 不得算到其後之輪)
+    let reportError = (err, inf, rd) => {
+        inf.ok = false
+        //code, 檔案操作失敗之訊息為固定文字而不含系統錯誤碼, 錯誤帶字串code者併記
+        let code = get(err, 'code')
+        srLogError({ event: 'compareAndSync', msg: getErrorMessage(err), ...(isestr(code) ? { code } : {}) })
+        if (trace && !cleared) {
+            trace('fail', { round: rd, msg: getErrorMessage(err) })
+        }
+        //error事件之派發不帶funError(其監聽器出錯時若再走本函數即遞迴), 由evEmit隔離並以診斷出口呈現
+        evEmit(ev, 'error', [err], { tag: 'w-data-syncer' })
+    }
+
+    //emitWait, 發送資料事件. 監聽器由evEmit逐一呼叫, 監聽器出錯交reportError, 同輪其後之事件照發:
+    //  不等待者為通知型, 某監聽器出錯其餘照呼叫; 等待者(帶pm)為回覆型, 某監聽器同步拋錯即中止其餘監聽器(避免其後者對同一pm回覆)並使pm落定
     let emitWait = async (name, data, useWait) => {
         if (trace && !cleared) {
             let isChange = name === 'change'
@@ -133,14 +151,30 @@ function WDataSyncer(mode, opt = {}) {
                 size: name === 'change-all' ? null : size(items),
             })
         }
+        //funError, 帶本事件所屬那一輪
+        let inf = info
+        let rd = round
+        let funError = (err) => {
+            reportError(err, inf, rd)
+        }
         if (useWait) {
+            //無監聽器時無人能回覆pm, 不建pm也不等待, 否則該輪永不結束而lock不解除
+            if (ev.listenerCount(name) === 0) {
+                return
+            }
             let pm = genPm()
-            ev.emit(name, data, pm)
+            evEmit(ev, name, [data, pm], {
+                funSettle: (err) => {
+                    pm.reject(err)
+                },
+                funError,
+                tag: 'w-data-syncer',
+            })
             await pm
                 .catch(() => {})
         }
         else {
-            ev.emit(name, data)
+            evEmit(ev, name, [data], { funError, tag: 'w-data-syncer' })
         }
     }
 
@@ -245,14 +279,7 @@ function WDataSyncer(mode, opt = {}) {
         srLogInfo({ event: 'compareAndSync', msg: 'start...' })
         compareAndSync()
             .catch((err) => {
-                info.ok = false
-                //code, 檔案操作失敗之訊息為固定文字而不含系統錯誤碼, 錯誤帶字串code者併記
-                let code = get(err, 'code')
-                srLogError({ event: 'compareAndSync', msg: getErrorMessage(err), ...(isestr(code) ? { code } : {}) })
-                if (trace && !cleared) {
-                    trace('fail', { round, msg: getErrorMessage(err) })
-                }
-                ev.emit('error', err)
+                reportError(err, info, round)
             })
             .finally(() => {
                 srLogInfo({ event: 'compareAndSync', msg: 'done' })

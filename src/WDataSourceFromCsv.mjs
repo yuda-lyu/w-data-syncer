@@ -10,6 +10,7 @@ import keys from 'lodash-es/keys.js'
 import size from 'lodash-es/size.js'
 import join from 'lodash-es/join.js'
 import evem from 'wsemi/src/evem.mjs'
+import evEmit from 'wsemi/src/evEmit.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -23,6 +24,8 @@ import wdc from 'w-data-csv/src/WDataCsv.mjs'
 
 /**
  * 檔案CSV來源數據供給器
+ *
+ * 事件監聽器出錯：change 事件之監聽器逐一呼叫(wsemi evEmit)，某監聽器同步拋錯或其回傳之原生 Promise 被 reject 時，其餘監聽器照呼叫、同次改檔之其後事件照發；每個出錯各以該次作業之 console.log('readInsert catch'、'readSave catch' 或 'remove catch', err) 呈現。
  *
  * 資料列處理：解析CSV後先剔除空列(無欄位，或全部欄位皆為空白字串，如空行、只有逗號之行、只有空白之行；只要有任一欄位非空白即保留)，其餘列不動。記憶體只存可比對之資料：首次載入(及舊側無資料之存檔)時，新資料須先通過與 wsemi ltdtDiffByKey 相同之檢測(各列須為物件且有key欄位，key值須為非空字串或有限數字，同一檔內key不得重複)，不符則不寫入記憶體、不送出insert(壞資料不進記憶體，亦不送到下游)，錯誤以console.log記錄，檔案修正後之下一次變更視同首次載入，以insert送出全部。檔案內容變更時以key對記憶體內該檔之舊資料比對(同上檢測，不符即拋錯)，比對與轉換(converter)皆成功後才更新記憶體並送出change事件；任一步拋錯時記憶體維持舊資料(錯誤以console.log記錄，不送出change事件)，檔案修正後之下一次變更會對舊資料比對，不遺失。
  * @param {string} fd - 要監控的資料夾路徑
@@ -73,6 +76,17 @@ function WDataSourceFromCsv(fd, opt = {}) {
     //ev
     let ev = evem()
 
+    //emitChange, 送出change事件. 監聽器由evEmit逐一呼叫, 監聽器出錯(含回傳之Promise被reject)不使其餘監聽器與同次改檔之其後事件不發,
+    //  以該次作業(op)之既有管道呈現. 記憶體已於送出前更新, 送出中斷即該筆異動永不再送
+    let emitChange = (op, msg) => {
+        evEmit(ev, 'change', [msg], {
+            funError: (err) => {
+                console.log(`${op} catch`, err)
+            },
+            tag: 'w-data-syncer',
+        })
+    }
+
     //memory
     let memory = new Map()
 
@@ -119,8 +133,8 @@ function WDataSourceFromCsv(fd, opt = {}) {
         return ltdt
     }
 
-    //load, 首次載入(該檔於記憶體尚無資料): 驗證新資料→轉換→更新記憶體→emit insert, readInsert與readSave(舊側無資料, 或該檔尚未載入成功)共用
-    let load = async (fn, ltdtNew) => {
+    //load, 首次載入(該檔於記憶體尚無資料): 驗證新資料→轉換→更新記憶體→emit insert, readInsert與readSave(舊側無資料, 或該檔尚未載入成功)共用, op為呼叫之作業名
+    let load = async (op, fn, ltdtNew) => {
 
         //驗證, 記憶體只存可比對之資料: 新資料須先通過與ltdtDiffByKey相同之檢測(列須為物件且有key欄位, key值須為非空字串或有限數字, 同一檔內key不得重複), 不符即拋錯, 不更新記憶體也不emit insert(壞資料不進記憶體, 亦不以insert送到下游), 由呼叫端之.catch記錄錯誤.
         //以空陣列為舊側呼叫ltdtDiffByKey, 只取其檢測, 不使用其結果
@@ -136,7 +150,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         })
 
         //emit
-        ev.emit('change', { type: 'insert', ltdt: ltdtNew, ltdtFmt })
+        emitChange(op, { type: 'insert', ltdt: ltdtNew, ltdtFmt })
 
     }
 
@@ -162,7 +176,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         // console.log('ltdtNew', ltdtNew)
 
         //load
-        await load(fn, ltdtNew)
+        await load('readInsert', fn, ltdtNew)
 
         // return ltdtNew
     }
@@ -189,7 +203,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
 
         //check, 舊側無資料(含該檔尚未載入成功)視同首次載入, 先驗證新資料, 通過才更新記憶體並以insert送出全部
         if (size(ltdtOld) === 0) {
-            await load(fn, ltdtNew)
+            await load('readSave', fn, ltdtNew)
             return
         }
 
@@ -225,13 +239,13 @@ function WDataSourceFromCsv(fd, opt = {}) {
 
         //emit, 此處要針對不同種類數據emit, 不能用else-if
         if (size(r.add) > 0) {
-            ev.emit('change', { type: 'insert', ltdt: r.add, ltdtFmt: ltdtAddFmt })
+            emitChange('readSave', { type: 'insert', ltdt: r.add, ltdtFmt: ltdtAddFmt })
         }
         if (size(r.diff) > 0) {
-            ev.emit('change', { type: 'save', ltdt: r.diff, ltdtFmt: ltdtDiffFmt })
+            emitChange('readSave', { type: 'save', ltdt: r.diff, ltdtFmt: ltdtDiffFmt })
         }
         if (size(r.del) > 0) {
-            ev.emit('change', { type: 'del', ltdt: r.del, ltdtFmt: ltdtDelFmt })
+            emitChange('readSave', { type: 'del', ltdt: r.del, ltdtFmt: ltdtDelFmt })
         }
 
         // return ltdtNew
@@ -256,7 +270,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         memory.delete(fn)
 
         //emit
-        ev.emit('change', { type: 'del', ltdt: ltdtOld, ltdtFmt })
+        emitChange('remove', { type: 'del', ltdt: ltdtOld, ltdtFmt })
 
         // return ltdtOld
     }

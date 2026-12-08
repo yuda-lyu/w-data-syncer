@@ -17,6 +17,16 @@
 - **`quiet-run --lock` 在他套件有獨佔等待時取不到槽**(獨佔者登記後不再發新槽),且他套件連續排獨佔會使共用鎖長時間餓死;開發期檢查、全套測試、變異一併排入同一個 `--lock-exclusive` 段落(約 15 分)比等共用鎖實際。本輪獨佔排隊等待約 20、36、64 分鐘.
 - **測試鎖排隊**:本機多套件同時排隊 `--lock-exclusive`,新取共用鎖也被「獨佔等待中」擋住.改造前基準以動工前快照(`git archive HEAD` 的 `src`/`test`/`package.json` 加舊版 `wsemi`、`w-data-csv`、`w-orm-lowdb` 複製進 `base/node_modules`,其餘相依由上層 `node_modules` 解析)在單一獨佔鎖內跑,不必等它跑完才能開始實作;實作期間不得做 CPU 密集作業.
 
+## 事件派發之監聽者隔離(2026-12-09,R-EVEMIT-01)
+
+- **等待型事件之懸置以事件判定,不靠逾時**:`by-orm` 記憶體來源與目標只走微任務,正常之輪必於下一次 `setInterval` 回呼前結束;等「該輪 `done` 或下一個 `locked` 之 `tick`」,後者即懸置.修前紅與變異(拿掉 `funSettle`、拿掉無監聽器之略過)數毫秒內現形,不必等 90 秒防懸置上限.
+- **CSV 端之同步點選錯誤呈現,不選「第二個監聽器收到」**:修前第二個監聽器根本收不到,以它同步會等滿防懸置上限;改等該次作業之首筆 `console.log('<作業> catch')` 再讓出事件迴圈(同一次作業之各事件於同一段同步執行內派發完).async 監聽器反之:修前沒有該輸出,以第二個監聽器同步.
+- **晚到之 reject 要算在它所屬之輪**:`info`、`round` 為每輪重設之外層變數,`funError` 須於派發時捕捉;測法為第 2 輪停在 `src.select` 時才讓第 1 輪監聽器之 Promise reject,斷言 `fail` 之 `round` 為 1 且第 2 輪 `ok` 為 true.
+- **mocha 不因 `unhandledRejection` 判失敗**:斷言「不成未處理之拒絕」之案須自行掛 `process.on('unhandledRejection')` 收集,讓出事件迴圈後再斷言.
+- **等監聽器交出之 Promise 一律包防懸置上限**:直接 `await` 測試自建之閘門,在修前版(監聽器不被呼叫)永不落定,`setInterval` 使行程存活、mocha 不結束.用 `syncerTraceKit` 之 `guard`.
+- **變異檢查中途被終止會留下 `test/_tmp`**:`sfcsv_trace` 只在 `after` 清自己的夾,殘留使下一次基準紅 1 案;重跑前先確認 `test/_tmp` 為空.本套件之測試為 `--parallel`,變異須加 `--test-timeout` 與 `--bail`,否則使測試掛起之變異拖到工具逾時.
+- **回覆型之「已回覆」包含以未落定 Promise 回覆**:`pm.resolve(promise)` 之後 `pm.reject` 無作用,故 `funSettle` 不能結束這種等待;文件寫「出錯即結束等待」時要帶這個前提(外審指出,已有案固定).
+
 ## `syncer_1to1` 補驗目標夾與 `syncByBuffer` 歷史名稱唯一化(2026-10-31)
 
 - **「新舊測試皆存活」要分清是哪個測試**:`by-1to1` 不執行 `funRemove` 之變異,只有 `syncer_1to1`(計時器整合版)存活;單輪版 `sync-1to1.test.mjs` 本來就驗目標夾快照,同變異當場被擊殺.上一輪變異只跑計時器整合那幾檔,故看似全套都擋不住;判斷「測試盲點」前,先對同一變異跑全部可能擋住它之測試檔.同類盲點尚有 `syncer_orm`(只驗事件,未驗 `omTar`),列入待辦.

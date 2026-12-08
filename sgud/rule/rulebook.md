@@ -151,3 +151,31 @@
 | P5 | `vfpsHash`(各歷史資料夾內之檔案) | 第 1 層,只取檔案 | 子層之檔案不併入暫存區與儲存區 |
 
 - 測試:`test/sync-buffer-levels.test.mjs`(P1~P5 各 1 案;合成資料之各層檔名互異,序號用 005 與 003 使窮舉時為 006、第 1 層時為 000).變異(鏡像根,2026-11-26,見經驗 R-FSLEVEL-01 一節):5 站點各改為省略第 2 參數、舊寫法數字、`{ levelLimit: 2 }` 共 15 項皆擊殺,對照(不變異)全綠.
+
+## R-EVEMIT-01 對外事件經 wsemi `evEmit` 派發,監聽者出錯不使其後事件遺失(通知型之同一事件其餘監聽者亦照呼叫)
+
+- 來源:事件派發之監聽者隔離(跨套件修正);wsemi 1.9.110 起 `evEmit` 對 eventemitter3 逐一呼叫監聽器(`package.json` 下限 `^1.9.110`;行為表與契約見 wsemi `evEmit` 之 JSDoc).
+- 規則:
+  1. 本套件回傳之事件物件(`evem()`)一律以 `wsemi/src/evEmit.mjs` 派發,不直接 `ev.emit(`.原因:派發在狀態已提交之後(目標端已寫入、記憶體已更新),且位於 timer/佇列之回呼內,直接派發時一個監聽器拋錯即使其後之監聽器與事件永久遺失,或成 unhandledRejection.
+  2. 不帶回覆通道者為通知型:不給 `funSettle`;給 `funError` 以保留該站點既有之錯誤呈現.
+  3. 帶 `pm` 者為回覆型:給 `funSettle`(reject 該 pm);派發前查 `listenerCount`,為 0 即不建 pm、不等待.
+  4. `error` 事件之派發不給 `funError`(其監聽器出錯時再走同一通報即遞迴).
+  5. `funError` 用到之「所屬那一輪」資訊須於派發時捕捉,不讀當下之輪(監聽器之 reject 可能晚於該輪結束).
+- 盤點指令:`git grep -nE "\.emit\(|evEmit\(" -- src`;判準:`.emit(` 直接派發 0 處,`evEmit(` 站點皆列於下表.
+- 站點全集:
+
+| 站點(檔:函數) | 事件 | 型 | 出錯之呈現 |
+|---|---|---|---|
+| `src/WDataSyncer.mjs` `emitWait` 之不等待分支 | `insert`、`save`、`del`、`add`、`modify`、`remove`、`change`、`change-all` | 通知型 | `reportError`:`srLog.error`、該輪 `ok=false`、trace `fail`、`error` 事件帶原始拋出值 |
+| `src/WDataSyncer.mjs` `emitWait` 之等待分支 | 同上(第 2 參數 `pm`) | 回覆型(`funSettle` reject pm;無監聽器不等) | 同上 |
+| `src/WDataSyncer.mjs` `reportError` | `error` | 通知型,不給 `funError` | wsemi 診斷出口(`[wsemi w-data-syncer] listener threw`) |
+| `src/WDataSourceFromCsv.mjs` `emitChange`(呼叫者:`load`〔`readInsert`、`readSave`〕、`readSave` 之 insert/save/del、`remove`) | `change` | 通知型 | `console.log('<作業> catch', err)` |
+
+- 不屬本規則:`WDataSourceFromCsv` 之 `watcher.on('change', …)` 為本套件監聽 wsemi 之事件,非派發站點.
+- 邊界(行為如此,不另處置):
+  - 回覆型之監聽器已先回覆者(`pm` 已 resolve,含以未落定之 Promise 回覆)以其回覆為準,`funSettle` 之 reject 對其無作用,該輪等該回覆落定.
+  - 監聽器回傳 `pm`(或其他共用之 Promise)者,該 Promise 被 reject 即視同其出錯(`evEmit` 之契約),同一拋出值可能通報兩次.
+  - 使用端覆寫回傳物件之 `emit` 者,`evEmit` 改為整次一個 try(其 JSDoc 明文):首個同步拋錯即中止該事件之其餘監聽器,回傳之 Promise 不觀察;其後事件仍照發.
+  - 通報管道自身出錯不另防護:`srLog.error` 同步拋錯時,該筆之 trace `fail` 與 `error` 事件不發;`srLog.error` 回傳被 reject 之 Promise 時仍成 unhandledRejection.
+- 測試:`test/syncer_listener.test.mjs`(通知型、回覆型、已回覆後他者拋錯、回傳 `pm`、無監聽器、`once` 移除後、async reject、晚到之 reject、未給 `onTrace`、`clear` 後、`srLog.error` 拋錯、`error` 監聽器出錯)、`test/sfcsv_listener.test.mjs`(各派發站點之首個監聽器拋錯、通報管道拋錯、async reject).指令:`npm test`.
+- 測試之同步:`by-orm` 記憶體來源與目標只走微任務,正常之輪必於下一次計時觸發前結束,故「下一次 `tick` 之 `locked` 為 true」即該輪懸置,不必等防懸置上限.
