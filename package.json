@@ -1,15 +1,15 @@
 {
   "name": "w-data-syncer",
-  "version": "1.0.116",
+  "version": "1.0.117",
   "description": "偵測資料變動並進行單向同步之工具",
   "main": "dist/w-data-syncer.umd.js",
   "dependencies": {
-    "w-data-csv": "^1.0.100",
-    "wsemi": "^1.9.116"
+    "w-data-csv": "^1.0.101",
+    "wsemi": "^1.9.117"
   },
   "devDependencies": {
-    "w-orm-lowdb": "^1.0.108",
-    "w-package-tools": "^1.1.40"
+    "w-orm-lowdb": "^1.0.110",
+    "w-package-tools": "^1.1.41"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
