@@ -68,6 +68,9 @@ describe('sync-fs-result', function() {
 
     let endsWith = (s) => (fp) => fp.endsWith(s)
 
+    //inHashFolder, hash 檔以原子寫入(同資料夾暫存檔再改名)寫出, 寫入呼叫之路徑為 hash 資料夾下之暫存檔, 故寫入以資料夾比對(讀取仍為 hash.json)
+    let inHashFolder = (fp) => fp.includes('/hash/')
+
     //listFiles, 某夾第一層之檔案內容, 依名稱排序; 夾不存在為空字串
     let snapshot = (fd) => {
         if (!fs.existsSync(fd)) {
@@ -201,7 +204,7 @@ describe('sync-fs-result', function() {
                 it(`${mode}: should log the fixed message ${code ? `with code ${code}` : 'without a code'} and resend next round when the hash cache cannot be written`, async function() {
                     let c = mkCase(mode)
 
-                    let hit = failOn('writeFileSync', endsWith('/hash/hash.json'), code)
+                    let hit = failOn('writeFileSync', inHashFolder, code)
                     let rr = await c.run()
                     mock.restoreAll()
 
@@ -282,7 +285,7 @@ describe('sync-fs-result', function() {
             it(`should reject with the fixed message ${code ? `and code ${code}` : 'and no code'} when the storage hash cannot be written`, async function() {
                 let c = mkBuf({ useStorageHash: true })
 
-                let hit = failOn('writeFileSync', endsWith('/hash/hash.json'), code)
+                let hit = failOn('writeFileSync', inHashFolder, code)
                 let err = await catchErr(c.run({ 'a.txt': 'A1' }))
                 mock.restoreAll()
 
@@ -347,18 +350,19 @@ describe('sync-fs-result', function() {
 
         }
 
-        it(`should reject at the cleaning step when fdFromStorageTemp is a file, even if the round downloads nothing`, async function() {
+        it(`should reject at the creating step when fdFromStorageTemp is a file, even if the round downloads nothing`, async function() {
             let c = mkBuf()
             fs.writeFileSync(c.temp, 'x', 'utf8')
 
             let err = await catchErr(c.run({}))
 
-            assertFsError(err, 'failed to clean fdFromStorageTemp', undefined)
+            //建立資料夾之結果須檢查(R-FSRESULT-01): 路徑為檔案時於建立步驟即中止, 不續行至清空
+            assertFsError(err, 'failed to create fdFromStorageTemp', undefined)
             assert.strict.deepStrictEqual(fs.readFileSync(c.temp, 'utf8'), 'x')
             assert.strict.deepStrictEqual(fs.existsSync(c.storage) ? fs.readdirSync(c.storage) : [], [])
         })
 
-        it(`should reject at the cleaning step when fdFromStorageTemp is a dangling link`, async function() {
+        it(`should reject at the creating step when fdFromStorageTemp is a dangling link`, async function() {
             let c = mkBuf()
             let fdGone = `${fdRoot}/gone`
             fs.mkdirSync(fdGone)
@@ -368,7 +372,7 @@ describe('sync-fs-result', function() {
 
             let err = await catchErr(c.run({ 'a.txt': 'A1' }))
 
-            assertFsError(err, 'failed to clean fdFromStorageTemp', undefined)
+            assertFsError(err, 'failed to create fdFromStorageTemp', undefined)
             assert.strict.deepStrictEqual(fs.existsSync(fdGone), false)
         })
 

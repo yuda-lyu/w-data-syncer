@@ -73,6 +73,9 @@ describe('sync-buffer-hash', function() {
 
     let isHash = (fp) => fp.endsWith('/hash/hash.json')
 
+    //isHashWrite, hash 檔以原子寫入(同資料夾暫存檔再改名)寫出, 寫入呼叫之路徑為 hash 資料夾下之暫存檔, 故以資料夾比對
+    let isHashWrite = (fp) => fp.includes('/sync-buffer-hash/hash/')
+
     //md5Of, 由檔案內容獨立算出之清單(不經被測物): 第1層各檔之 { id, hash }
     let md5Of = (files) => {
         return Object.keys(files).sort().map((id) => ({ id, hash: crypto.createHash('md5').update(files[id]).digest('hex') }))
@@ -188,7 +191,8 @@ describe('sync-buffer-hash', function() {
 
             let err = await catchErr(run({ 'a.txt': 'A1' }, mkOpt()))
 
-            assertFsError(err, 'failed to list fdFromStorage', undefined)
+            //建立資料夾之結果須檢查(R-FSRESULT-01): 懸空連結既非資料夾亦非不存在, 於建立步驟即以固定訊息中止, 不續行至列舉
+            assertFsError(err, 'failed to create fdFromStorage', undefined)
             assert.strict.deepStrictEqual(fs.existsSync(fpHash), false)
             assert.strict.deepStrictEqual(fs.existsSync(fdReal), false)
         })
@@ -238,7 +242,7 @@ describe('sync-buffer-hash', function() {
                 assert.strict.deepStrictEqual(await run({ 'a.txt': 'A1' }, opt), { b: true })
 
                 //同步後寫入失敗: 該輪拋錯, 儲存區已更新而清單停在舊內容
-                let hit = failOn('writeFileSync', isHash, code)
+                let hit = failOn('writeFileSync', isHashWrite, code)
                 let err = await catchErr(run({ 'a.txt': 'A2' }, opt))
                 mock.restoreAll()
                 assert.strict.deepStrictEqual(hit.thrown, 1)
@@ -260,7 +264,7 @@ describe('sync-buffer-hash', function() {
             let opt = mkOpt()
 
             //hash.json 尚不存在: 同步前之建立(第1次寫入)成功, 同步後之寫入(第2次)失敗
-            let hit = failOn('writeFileSync', isHash, 'EPERM', { nFrom: 2 })
+            let hit = failOn('writeFileSync', isHashWrite, 'EPERM', { nFrom: 2 })
             let err = await catchErr(run({ 'a.txt': 'A1' }, opt))
             mock.restoreAll()
             assert.strict.deepStrictEqual(hit.n, 2)
@@ -275,7 +279,7 @@ describe('sync-buffer-hash', function() {
         it('should not synchronize when the hash file cannot be created before the first synchronization, and report the change once it can', async function() {
             let opt = mkOpt()
 
-            let hit = failOn('writeFileSync', isHash, 'ENOSPC')
+            let hit = failOn('writeFileSync', isHashWrite, 'ENOSPC')
             let err = await catchErr(run({ 'a.txt': 'A1' }, opt))
             mock.restoreAll()
             assert.strict.deepStrictEqual(hit.n, 1)
@@ -290,10 +294,8 @@ describe('sync-buffer-hash', function() {
             let opt = mkOpt()
             await run({ 'a.txt': 'A1' }, opt)
 
-            //寫到一半即失敗(如磁碟空間不足): 檔案留下無法解析之內容
-            failOn('writeFileSync', isHash, 'ENOSPC', { before: (orig, args) => orig(args[0], String(args[1]).slice(0, 7), 'utf8') })
-            await catchErr(run({ 'a.txt': 'A2' }, opt))
-            mock.restoreAll()
+            //hash 檔被外力寫到一半(如他程式寫入時磁碟空間不足): 檔案內容為無法解析之殘缺內容(本套件之原子寫入不會留下此狀態, 故直接建立)
+            fs.writeFileSync(fpHash, JSON.stringify(readHash()).slice(0, 7), 'utf8')
             assert.throws(() => readHash(), SyntaxError)
 
             assert.strict.deepStrictEqual(await run({ 'a.txt': 'A2' }, opt), { b: true })
@@ -433,7 +435,7 @@ describe('sync-buffer-hash', function() {
                 funGetFiles: async (fdDw) => {
                     n++
                     if (n === 2) {
-                        failOn('writeFileSync', isHash, 'ENOSPC')
+                        failOn('writeFileSync', isHashWrite, 'ENOSPC')
                     }
                     else {
                         mock.restoreAll()

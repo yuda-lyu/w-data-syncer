@@ -55,16 +55,17 @@ import sortBy from 'lodash-es/sortBy.js'
 import take from 'lodash-es/take.js'
 import takeRight from 'lodash-es/takeRight.js'
 import isEqual from 'lodash-es/isEqual.js'
-import cint from 'wsemi/src/cint.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isint from 'wsemi/src/isint.mjs'
+import cint from 'wsemi/src/cint.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import nowms2strp from 'wsemi/src/nowms2strp.mjs'
+import now2str from 'wsemi/src/now2str.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
-import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsCleanFolder from 'wsemi/src/fsCleanFolder.mjs'
 import fsDeleteFile from 'wsemi/src/fsDeleteFile.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
@@ -72,10 +73,10 @@ import fsCopyFile from 'wsemi/src/fsCopyFile.mjs'
 import fsSyncFolder from 'wsemi/src/fsSyncFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsWriteText from 'wsemi/src/fsWriteText.mjs'
-import fsReadText from 'wsemi/src/fsReadText.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
-import ot from 'dayjs'
+import { getSrLog, ensureFolder, writeJsonFile, secSince } from './_syncKit.mjs'
 
 
 function fsGetFiles(fd, levelLimit = 1) {
@@ -97,25 +98,17 @@ function fsGetFiles(fd, levelLimit = 1) {
 }
 
 
-function writeJson(fp, obj, opt = {}) {
-    let j = JSON.stringify(obj)
-    chkFsResult(fsWriteText(fp, j), 'failed to write storage hash')
-}
-
-
-//readStorageHash, 讀取儲存區hash檔所載清單: 檔案不存在或內容無法解析(如前次寫入中斷)回null, 即視為與實際內容不同; 其他讀取失敗拋固定訊息
+//readStorageHash, 讀取儲存區hash檔所載清單: 檔案不存在或內容無法解析(如他程式寫入中斷之殘缺檔)回null, 即視為與實際內容不同; 其他讀取失敗拋固定訊息
 function readStorageHash(fp) {
-    let rt = fsReadText(fp)
-    if (get(rt, 'error.code') === 'ENOENT') {
+    let r = fsReadJson(fp)
+    let err = get(r, 'error')
+    if (get(err, 'code') === 'ENOENT') {
         return null
     }
-    let c = chkFsResult(rt, 'failed to read storage hash')
-    try {
-        return JSON.parse(c)
-    }
-    catch (err) {
+    if (err instanceof SyntaxError) {
         return null
     }
+    return chkFsResult(r, 'failed to read storage hash')
 }
 
 
@@ -143,7 +136,12 @@ function genHistName(fdHists, fdHistStates) {
         each(fsTreeFolder(fd, { levelLimit: 1 }), (v) => {
             let name = v.name
             if (name.length === lenHistMs + lenHistSeq &amp;&amp; name.startsWith(msp)) {
-                seq = Math.max(seq, cint(name.slice(lenHistMs)) + 1)
+                let tail = name.slice(lenHistMs)
+
+                //序號尾碼須為整數才納入計算, 同毫秒時間戳之他名稱(如'abc'、'0x5'、'1.5'、'x12')非本函數所產生, 不使cint轉為0或進位而影響序號
+                if (iseint(tail, { use: 'count' })) {
+                    seq = Math.max(seq, cint(tail) + 1)
+                }
             }
         })
     })
@@ -164,51 +162,39 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
         throw new Error(`funGetFiles must be a function`)
     }
 
-    //numKeep
-    let numKeep = get(opt, 'numKeep', '')
-    if (!isint(numKeep)) {
-        numKeep = 10
-    }
-    numKeep = cint(numKeep)
-    if (numKeep &lt;= 1) {
-        numKeep = 1
-    }
+    //numKeep, 保留輪數: 決定歷史資料夾之刪除, 屬規格〈輸入參數之檢測機制〉§11 之決定刪除時機之 opt(K3 例外): 未給(undefined、null)取預設10;
+    //給了須為整數且不小於0(整數字串亦可), 否則拒絕, 先於建立與刪除任何資料夾 —— 改用預設會在使用端欲多保留而寫錯時以較少之保留數刪掉歷史; 0視為1(至少保留最新一輪)
+    let rd = getOptReader('w-data-syncer syncByBuffer', opt)
+    let numKeep = rd.strictInt('numKeep', 10, { use: 'count' }, 'a non-negative integer')
+    numKeep = Math.max(1, cint(numKeep))
 
     //fdFromStorageTempHists, 來源端檔案下載歷史區
     let fdFromStorageTempHists = get(opt, 'fdFromStorageTempHists')
     if (!isestr(fdFromStorageTempHists)) {
         fdFromStorageTempHists = `./_fromStorageTempHists`
     }
-    if (!fsIsFolder(fdFromStorageTempHists)) {
-        fsCreateFolder(fdFromStorageTempHists)
-    }
+    ensureFolder(fdFromStorageTempHists, 'failed to create fdFromStorageTempHists')
 
     //fdFromStorageTempHistStates, 來源端檔案下載歷史狀態區
     let fdFromStorageTempHistStates = get(opt, 'fdFromStorageTempHistStates')
     if (!isestr(fdFromStorageTempHistStates)) {
         fdFromStorageTempHistStates = `./_fromStorageTempHistStates`
     }
-    if (!fsIsFolder(fdFromStorageTempHistStates)) {
-        fsCreateFolder(fdFromStorageTempHistStates)
-    }
+    ensureFolder(fdFromStorageTempHistStates, 'failed to create fdFromStorageTempHistStates')
 
     //fdFromStorageTemp, 來源端檔案暫存區
     let fdFromStorageTemp = get(opt, 'fdFromStorageTemp')
     if (!isestr(fdFromStorageTemp)) {
         fdFromStorageTemp = `./_fromStorageTemp`
     }
-    if (!fsIsFolder(fdFromStorageTemp)) {
-        fsCreateFolder(fdFromStorageTemp)
-    }
+    ensureFolder(fdFromStorageTemp, 'failed to create fdFromStorageTemp')
 
     //fdFromStorage, 來源端檔案儲存區
     let fdFromStorage = get(opt, 'fdFromStorage')
     if (!isestr(fdFromStorage)) {
         fdFromStorage = `./_fromStorage`
     }
-    if (!fsIsFolder(fdFromStorage)) {
-        fsCreateFolder(fdFromStorage)
-    }
+    ensureFolder(fdFromStorage, 'failed to create fdFromStorage')
 
     //funProcGetFilesBefore
     let funProcGetFilesBefore = get(opt, 'funProcGetFilesBefore', null)
@@ -230,29 +216,17 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
     if (!isestr(fdFromStorageHash)) {
         fdFromStorageHash = `./_fromStorageHash`
     }
-    if (useStorageHash &amp;&amp; !fsIsFolder(fdFromStorageHash)) {
-        fsCreateFolder(fdFromStorageHash)
+    if (useStorageHash) {
+        ensureFolder(fdFromStorageHash, 'failed to create fdFromStorageHash')
     }
 
-    //srLog
-    let srLog = get(opt, 'srLog', null)
-
-    //srLogInfo
-    let srLogInfo = get(srLog, 'info', null)
-    if (!isfun(srLogInfo)) {
-        srLogInfo = () => {}
-    }
-
-    //srLogError
-    let srLogError = get(srLog, 'error', null)
-    if (!isfun(srLogError)) {
-        srLogError = () => {}
-    }
+    //srLogInfo, srLogError
+    let { srLogInfo, srLogError } = getSrLog(opt)
 
     //ts
-    let ts = ot()
+    let ts = Date.now()
 
-    srLogInfo({ event: 'proc', msg: 'start...', time: ts.format('YYYY-MM-DDTHH:mm:ssZ') })
+    srLogInfo({ event: 'proc', msg: 'start...', time: now2str() })
 
     //fdn, 本輪下載歷史之唯一名稱, 不撞名故各輪歷史資料夾與完成狀態檔彼此獨立
     let fdn = genHistName(fdFromStorageTempHists, fdFromStorageTempHistStates)
@@ -260,9 +234,7 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
 
     //fdDw
     let fdDw = `${fdFromStorageTempHists}/${fdn}` //此為資料夾
-    if (!fsIsFolder(fdDw)) {
-        fsCreateFolder(fdDw)
-    }
+    ensureFolder(fdDw, 'failed to create download folder')
 
     //vfpsDw
     let vfpsDw = []
@@ -460,7 +432,7 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
 
     //hash檔尚不存在者, 於同步前以儲存區現況建立, 作為同步後比對之基準: 本輪同步後寫入失敗時, 下一輪仍比得出差異
     if (useStorageHash &amp;&amp; !fsExists(fpHash)) {
-        writeJson(fpHash, await calcHashs())
+        writeJsonFile(fpHash, await calcHashs(), 'failed to write storage hash')
     }
 
     //bChange
@@ -500,19 +472,18 @@ let syncByBuffer = async (funGetFiles, opt = {}) => {
         //check
         if (bChange) {
 
-            //writeJson
-            writeJson(fpHash, hashs)
+            //writeJsonFile, 原子寫入(同資料夾暫存檔再改名), 寫入中途失敗時原hash檔仍完整
+            writeJsonFile(fpHash, hashs, 'failed to write storage hash')
 
         }
 
         srLogInfo({ event: `proc-calcHash-fromStorage-to-fromStorageHash`, msg: 'done' })
     }
 
-    //te
-    let te = ot()
-    let s = te.diff(ts, 'second')
+    //s
+    let s = secSince(ts)
 
-    srLogInfo({ event: 'proc', msg: 'done', time: te.format('YYYY-MM-DDTHH:mm:ssZ'), timeSpent: `${s}s` })
+    srLogInfo({ event: 'proc', msg: 'done', time: now2str(), timeSpent: `${s}s` })
 
     let r = {
         b: bChange,
@@ -537,7 +508,7 @@ export default syncByBuffer
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:41:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:08:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

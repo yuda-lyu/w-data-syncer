@@ -51,15 +51,17 @@
 
 - 來源:wsemi `ltdtDiffByKey` 對非陣列亦非物件之輸入改回空結果(wsemi 下一版,2026-11-12);原則:自有套件不留相容路徑、品質優先,不把非陣列視同 `[]`.
 - 規則:凡以 `ltdtDiffByKey` 比對之「舊側」資料,來自外部(目標端 `select()` 回傳值、磁碟快取檔)者,於比對前須確認為陣列(`isarr`,空陣列合法=尚無資料);非陣列時**記錄錯誤事件並中止本輪**,訊息為固定文字、不帶輸入值,不改寫任何持久狀態(目標端、快取檔).不得放行(放行後 `sortBy` 或舊版 `ltdtDiffByKey` 會將其當成空陣列,來源全數被當成新增;新版 `ltdtDiffByKey` 則回空結果而靜默不同步,同時快取被覆寫).
-- 站點全集與判準(盤點指令:`git grep -n "ltdtDiffByKey(" -- src`):
+- 站點全集與判準(盤點指令:`git grep -n "ltdtDiffByKey(" -- src`,檔未入版控時加 `--untracked`;2026-12-22 實跑命中 5 個程式站點:`WDataSourceFromCsv.mjs:147`、`:217`〔皆非外部舊側,見表末〕、`syncBy1To1.mjs:139`、`syncByNTo1.mjs:92`、`syncByOrm.mjs:73`,與下表相符;`syncByOrm.mjs:21` 之命中為 JSDoc 文字):
 
 | 站點 | 舊側資料來源 | 判準 |
 |---|---|---|
-| `src/syncByOrm.mjs:85`(檢查在 `:65`) | `tar.select()` 回傳值 | 已套:`!isarr` → `srLogError({ event: 'syncByOrm-selectTar' })` 並 `throw`(固定訊息 `invalid tar.select result: must be an array`,依 dspec〈輸入參數之檢測機制〉§6 之 `invalid <名稱>: must be <種類描述>`);位於「來源無資料略過回傳 null」之後、「來源筆數少於目標」之前,故來源無資料時不讀目標、兩種情形分開.注意 `:80` 之 `sortBy(ltdtTar, key)` 會先把非陣列轉成陣列,所以此站點修前即為「全數新增」而非靜默不同步 |
-| `src/syncBy1To1.mjs:173`(檢查在 `:143`) | `hash.json` 快取檔解析結果(`hashsOld`) | 已套:`readJson` 後 `!isarr` → `throw`(固定訊息 `invalid hash cache content: must be an array`),由既有 `catch` 記錄 `event: 'proc'` 並中止(`bErr: true`,與 JSON 解析失敗同處置,不呼叫 `funProc`/`funRemove`/`funPreEnd`),快取檔維持原樣 |
-| `src/syncByNTo1.mjs:126`(檢查在 `:101`) | 同上 | 已套(同上,不呼叫 `funProc`) |
+| `src/syncByOrm.mjs:73`(檢查在 `:53`) | `tar.select()` 回傳值 | 已套:`!isarr` → `srLogError({ event: 'syncByOrm-selectTar' })` 並 `throw`(固定訊息 `invalid tar.select result: must be an array`,依 dspec〈輸入參數之檢測機制〉§6 之 `invalid <名稱>: must be <種類描述>`);位於「來源無資料略過回傳 null」之後、「來源筆數少於目標」之前,故來源無資料時不讀目標、兩種情形分開.注意 `sortBy(ltdtTar, key)` 會先把非陣列轉成陣列,所以此站點修前即為「全數新增」而非靜默不同步 |
+| `src/syncByOrm.mjs:41`(來源「有無資料」之判定) | `src.select()` 回傳值 | 已套:`!isarr1`(陣列且長度至少 1)才略過並記錄 `syncByOrm-selectSrc`(`no src, skip and waiting...`)回傳 `null`;`[{}]`、`[null]`、`['']` 等長度至少 1 之陣列不屬「無資料」,進入 `ltdtDiffByKey` 逐列檢測而拋錯(2026-12-22 ds1055:原用 `isearr`,把元素內容不可比對者誤判為無資料而每輪靜默略過).空陣列與非陣列之略過不變 |
+| `src/syncBy1To1.mjs:109`(檢查在 `:106` 讀取之後) | `hash.json` 快取檔解析結果(`hashsOld`) | 已套:`readJsonFile` 後 `!isarr` → `throw`(固定訊息 `invalid hash cache content: must be an array`),由既有 `catch` 記錄 `event: 'proc'` 並中止(`bErr: true`,與 JSON 解析失敗同處置,不呼叫 `funProc`/`funRemove`/`funPreEnd`),快取檔維持原樣 |
+| `src/syncByNTo1.mjs:67`(檢查在 `:64` 讀取之後) | 同上 | 已套(同上,不呼叫 `funProc`) |
 | `src/WDataSourceFromCsv.mjs`(`readSave` 內之 `ltdtDiffByKey(ltdtOld, ltdtNew, key)`) | 記憶體 `memory` 內之 `ltdtOld`,新側 `ltdtNew` | 刻意不套(不可達):兩者皆為 `readCsv` 之回傳值,`readCsv` 回傳 `wdc.parseCsv` 之結果經 `filter`/`map` 後之陣列,`parseCsv` 只 resolve 陣列(`w-data-csv` `WDataCsv.mjs` `getRows` 之 `res`)或 reject;`memory.ltdt` 只由該回傳值寫入,`readSave` 取 `ltdtOld` 前已檢查 `memory.has(fn)`.若 `w-data-csv` 的 `parseCsv` 回傳契約改變,須重審本站點 |
 
+- 測試(來源有無資料之判定,2026-12-22 ds1055):`test/sync-src-check.test.mjs`(`[{}]`、`[null]`、`['']`、`[[]]` 於 `syncByOrm` 拋 `ltdtDiffByKey` 之訊息且目標零寫入;經 `WDataSyncer` 之 `by-orm` 發 `error` 事件;空陣列與非陣列之略過維持,為釘住現行行為之案).
 - 測試:`test/sync-nonarray.test.mjs`(26 案):`by-orm` 之 `tar.select()` 回 `undefined`/`null`/`{}`/物件/字串/數字各一(拋錯且訊息等於固定文字、`srLog.error` 恰一筆、目標 `insert`/`save`/`del` 零呼叫)、回 `[]` 全數新增、來源無資料(`undefined`/`null`/`[]`)略過回 `null` 且不讀目標;`by-1to1`、`by-nto1` 各:快取為 `null`/`123`/`"x"`/`{}`/物件/`true`(`bErr: true`、`srLog.error` 恰一筆、`funProc`/`funRemove`/`funPreEnd` 零呼叫、目標夾無檔案、快取檔原文不變)、JSON 無法解析之對照案(形狀相同)、快取為 `[]` 全量新增且快取更新;經 `WDataSyncer` 兩案(`by-orm` 的 `tar.select` 回 `null` → `fail`/`error` 事件帶固定訊息、目標零寫入、回復為陣列後同步成功;`by-1to1` 快取 `null` → `done` 之 `bErr` 為 true).指令:`npm test`.
 - 變異(`src` 副本於 `./tmp/`,2026-11-12,13 項皆擊殺):三站點各「拔除檢查」(改回舊寫法)、「改視同空陣列」、「檢查過嚴(`isearr`,空陣列也拒)」、「訊息帶輸入值」,`syncByOrm` 另「不記錄錯誤」「改回傳 null」.
 
@@ -84,7 +86,7 @@
 | `src/WDataSourceFromCsv.mjs` `readInsert` | 同上 | 已套:呼叫 `load`(同上);`readCsv`、驗證、轉換皆在 `memory.set` 之前,拋錯時記憶體不變(無此檔) |
 | `src/WDataSourceFromCsv.mjs` `remove` | 同上 | 已套:記憶體無此檔(未進記憶體,下游從未收到其資料)則直接返回,不報錯、不送 `del` |
 | `src/syncByOrm.mjs` | 無(基準為目標端之 `tar.select()`,每輪重取) | 不適用且無遺失風險:`ltdtDiffByKey` 於 `tar.insert/save/del` 之前,拋錯時目標零寫入;下一輪重新取兩端比對.實測:`test/sync-diff-throw.test.mjs` by-orm 2 案 |
-| `src/syncBy1To1.mjs` | `hash.json` 快取檔 | 已守(原本即正確):`writeJson(fpHash, hashsNew)` 位於全部處理成功之分支末(`bError` 為真則不寫);比對拋錯進 `catch`,快取維持舊值,不呼叫 `funProc`/`funRemove`.實測:`test/sync-diff-throw.test.mjs` by-1to1 1 案 |
+| `src/syncBy1To1.mjs` | `hash.json` 快取檔 | 已守(原本即正確;2026-12-22 起函數名為 `writeJsonFile`,見 R-FSRESULT-01):`writeJsonFile(fpHash, hashsNew, …)` 位於全部處理成功之分支末(`bError` 為真則不寫);比對拋錯進 `catch`,快取維持舊值,不呼叫 `funProc`/`funRemove`.實測:`test/sync-diff-throw.test.mjs` by-1to1 1 案 |
 | `src/syncByNTo1.mjs` | 同上 | 已守(同上).實測:同檔 by-nto1 1 案 |
 
 - 測試:`test/sfcsv_rows.test.mjs`——`describe('memory is updated only after the comparison succeeds')`(3 案:重複主鍵、主鍵空各一——壞檔後舊資料不變、修正後新增與修改皆送出;轉換拋錯後舊資料不變、下次變更補送);`describe('only comparable data enters the memory')`(5 案:首次載入含重複主鍵、含空主鍵各一——不 `insert`、記憶體維持空、修正後以 `insert` 送出全部、其後一般比對;空檔首次載入後寫入重複主鍵(舊側無資料分支)——不 `insert`、修正後送出;首次載入轉換拋錯後下次變更視同首次載入;未進記憶體之檔被刪除不報錯);`test/sync-diff-throw.test.mjs`(三站點之回歸防線,修前修後皆綠).同步點為被測物自身之 `change` 事件與作業失敗時之 `console.log('readSave catch')`/`('readInsert catch')` 攔截(`console.log` 為現行之錯誤呈現方式,攔截僅供測試同步;`until(nChange, nErr)` 於錯誤數或事件數超過預期時立即拒絕,故修前紅不必等防懸置上限).指令:`npm test`.
@@ -95,6 +97,7 @@
 - 規則:`syncByBuffer` 每輪之歷史資料夾(`fdFromStorageTempHists/<名>`)與完成狀態檔(`fdFromStorageTempHistStates/<名>`)共用一個名稱,名稱須①每輪唯一(不因同一秒或同一毫秒內多輪而撞名、共用資料夾);②依字典序排序恆等於產生順序(`numKeep` 淘汰最舊者、同名檔取最新版皆依 `sortBy(name)`);③不沿用任何現存之歷史資料夾名或完成狀態檔名.實作:`src/syncByBuffer.mjs` 之 `genHistName`——20 碼數字,17 碼毫秒時間戳(wsemi `nowms2strp`)+3 碼序號;序號取「同一毫秒內已用最大序號(取自歷史資料夾與完成狀態檔兩處之名稱)加 1」,不回收已刪除者;同一毫秒內用盡 1000 個序號時該輪拋錯 `too many rounds within the same millisecond`,不沿用名稱.對外行為變化記於 README〈Breaking changes〉.
 - 配對清理(2026-10-31 改為名稱集合比對):每輪完成後,以名稱集合逐一對應歷史資料夾與完成狀態檔——無完成狀態檔之資料夾(下載未完成)與無資料夾之完成狀態檔皆刪除,不依兩者數量差判斷(舊制以 `n < nn`、`n > nn` 判斷,數量相同而集合不同時不清理,未完成資料夾之檔案進入儲存區;數量不同時只清一側,且 `numKeep` 以清理前之資料夾數計,完整之輪被提早淘汰);其後 `numKeep` 只計完整之輪(`n` 取清理後).對外行為變化記於 README〈Breaking changes〉.
 - 已知限制:系統時鐘倒退(新毫秒時間戳小於現存名稱)時不補償,新名稱會排在較舊位置.
+- 序號取值(2026-12-22 ds1055 DS15):名稱之序號部分(第 18 碼起)先以 `iseint(tail, { use: 'count' })` 判定為計數(0 至 4294967295 之整數)才轉數值參與「最大序號加 1」,非序號之尾碼(`abc`、`0x5`、`1.5`、`x12`、`-12`、科學記號超過上限之 `5e9` 等)不參與,不使序號變成 `NaN` 或超過 1000 而誤拋 `too many rounds`;測試見 `test/sync-cache-file.test.mjs`(`should ignore a name whose tail is not a sequence number`,6 種尾碼).
 - 站點全集(盤點指令:`git grep -n "now2strp\|nowms2strp\|genHistName" -- src`):`src/syncByBuffer.mjs` 之 `fdn`(唯一站點;`WDataSyncer.mjs` 之 `by-buffer` 只轉呼叫).
 - 測試:`test/sync-buffer-hist.test.mjs`(同一毫秒多輪各有獨立資料夾與狀態檔、命名格式與序號遞增、`numKeep` 保留最新而非最舊、換毫秒序號歸零且跨秒名稱序等於輪序、第 10 輪起序號補零不亂序、同一毫秒超過 1000 輪拋錯、失敗輪之半成品不混入後續輪、不沿用殘存狀態檔名、升版前 14 碼舊名稱先被淘汰、真實時鐘連跑 5 輪).以 `node:test` 之 `mock.timers`(只 mock `Date`)凍結時鐘以決定性製造同一毫秒.變異(`src` 副本,2026-10-31):M1 退回秒級命名、M2 只有毫秒無序號、M3 序號取首個空位、M4 序號忽略完成狀態檔、M5 序號不補零、M6 無溢位防護、M7 序號不比對毫秒前綴、M8 序號取最後者而非最大者——皆被擊殺.指令:`npm test`.
 - 測試(配對清理):`test/sync-buffer-hist.test.mjs` 之 `describe('pairing cleanup by name set')`(7 案:數量相等而集合不同、保留完整舊輪只清不完整者、資料夾多於狀態檔、狀態檔多於資料夾、不完整夾不得使完整輪被提早淘汰、混入不完整者時 `numKeep` 保留最新完整輪、完整配對不受影響;每案另斷言 `srLog.error` 無紀錄,即沿用含已刪者之舊清單不會走到不存在之資料夾).seed 以 14 碼舊名稱預先建立資料夾與狀態檔,排序上早於新名稱.變異與結果見該輪報告(2026-10-31,變異副本與工具為暫存、用畢即清;新測試全擊殺,動工前測試對還原整檔、`numKeep` 取清理前、清理後不更新清單、數量差閘門四項存活):還原整檔、不刪未完成資料夾、不刪孤立狀態檔、`numKeep` 取清理前資料夾數、清理後不更新清單、數量差閘門、資料夾比對錯用自身集合.
@@ -105,24 +108,27 @@
   - ①**失敗即中止**(其後步驟以該操作成功為前提):`chkFsResult(r, 固定訊息)`(wsemi 1.9.86 起;`package.json` 下限 `^1.9.87`).訊息為固定文字 `failed to <動作> <對象>`,不帶路徑與原錯誤訊息;系統錯誤碼在拋出之 `error.code`.
   - ②**清理性刪除**(該項目本輪不論刪除成敗皆不採用,之後各輪重做):`chkFsResult` 後 catch 並記 `srLog.error`(固定訊息、`name`、有系統錯誤碼時 `code`),不中止本輪.
   - 以 catch 記錄錯誤事件之處(`syncByBuffer` 之 `delHist`、`syncBy1To1`、`syncByNTo1`、`WDataSyncer`)併記字串 `code`;非字串之 `code` 不記.
-- 盤點指令:`git grep -nE "fs(ReadText|WriteText|CleanFolder|CopyFile|DeleteFile|DeleteFolder|CreateFolder)\b" -- src`(去 import 列);判準:各呼叫(含以函數值傳給 `delHist` 者)包於 `chkFsResult` 或經 `delHist` 為已套,`fsCreateFolder` 依下表為刻意不套,其餘裸呼叫為未套.
+- 盤點指令:`git grep --untracked -nE "fs(ReadText|ReadJson|WriteText|WriteTextAtomic|CleanFolder|CopyFile|DeleteFile|DeleteFolder|CreateFolder)\(" -- src`(去 import 列與註解列;檔已入版控時可省 `--untracked`);判準:各呼叫(含以函數值傳給 `delHist` 者)包於 `chkFsResult` 或經 `delHist` 為已套,其餘裸呼叫為未套(`syncByBuffer.mjs` 之 `readStorageHash` 為先取 `error` 判別 `ENOENT` 與解析失敗再 `chkFsResult`,屬已套).2026-12-22 實跑命中 11 處:`WDataSourceFromCsv.mjs:112`、`_syncKit.mjs:63`(`fsCreateFolder`)、`:75`(`fsReadJson`)、`:87`(`fsWriteTextAtomic`)、`syncByBuffer.mjs:56`(`fsReadJson`)、`:221`(`fsWriteText` 完成狀態檔)、`:266`、`:275`、`:301`、`:304`(`fsDeleteFolder`/`fsDeleteFile`,經 `delHist`)、`:352`(`fsCleanFolder`)、`:357`(`fsCopyFile`),與下表相符(2026-12-22 前之「`fsCreateFolder` 刻意不套」已廢止,見下).
+- 站點之共用實作在 `src/_syncKit.mjs`(套件內部,不對外):`ensureFolder`(`chkFsResult(fsCreateFolder(fd, { followLink: true }), msg)`)、`readJsonFile`(`chkFsResult(fsReadJson(fp), msg)`)、`writeJsonFile`(`chkFsResult(fsWriteTextAtomic(fp, JSON.stringify(obj)), msg)`)——單一擁有者,各 `sync*.mjs` 不自寫.
+- 原子寫入(2026-12-22 ds1055):快取檔與儲存區 hash 檔一律 `writeJsonFile`(同夾暫存檔再改名,中途中止時原檔完整);檔名與內容(`JSON.stringify` 不縮排)不變,改前版產生之資料夾可直接續跑(R-CACHE-COMPAT-01).
 
 | 站點(檔:函數) | 呼叫 | 判準 | 固定訊息 |
 |---|---|---|---|
-| `syncBy1To1.mjs` `readJson`/`writeJson` | `fsReadText`、`fsWriteText` | 已套① | `failed to read hash cache`、`failed to write hash cache` |
-| `syncByNTo1.mjs` `readJson`/`writeJson` | 同上 | 已套① | 同上 |
-| `syncByBuffer.mjs` `writeJson` | `fsWriteText`(儲存區 hash) | 已套① | `failed to write storage hash` |
-| `syncByBuffer.mjs` `readStorageHash` | `fsReadText` | 已套①(錯誤碼 `ENOENT` 與內容無法解析回 `null`,見 R-STORAGEHASH-01) | `failed to read storage hash` |
+| `syncBy1To1.mjs`(`readJsonFile`/`writeJsonFile`) | `fsReadJson`、`fsWriteTextAtomic`(經 `_syncKit.mjs`) | 已套①(讀取失敗與 JSON 解析失敗同一固定訊息,見 R-CACHE-READ-01) | `failed to read hash cache`、`failed to write hash cache` |
+| `syncByNTo1.mjs`(`readJsonFile`/`writeJsonFile`) | 同上 | 已套① | 同上 |
+| `syncByBuffer.mjs` `writeJsonFile`(同步前建立與同步後寫入 2 處) | `fsWriteTextAtomic`(儲存區 hash) | 已套① | `failed to write storage hash` |
+| `syncByBuffer.mjs` `readStorageHash` | `fsReadJson` | 已套①(錯誤碼 `ENOENT` 與內容無法解析〔`SyntaxError`〕回 `null`,見 R-STORAGEHASH-01) | `failed to read storage hash` |
+| `WDataSourceFromCsv.mjs` `readCsv` | `fsReadText` | 已套①(讀取失敗之訊息不含路徑,錯誤碼設於 `code`,由呼叫端 `.catch` 以 `console.log` 記錄) | `failed to read csv file` |
 | `syncByBuffer.mjs` `fsGetFiles` | `fsTreeFolder`(拋錯型,以 `chkFsResult({ error: err }, …)` 轉拋) | 已套① | `failed to list fdFromStorage` |
 | `syncByBuffer.mjs` 完成狀態檔 | `fsWriteText` | 已套①(無狀態檔之資料夾視為未完成,續行會刪除本輪下載檔並以舊資料同步) | `failed to write completion state file` |
 | `syncByBuffer.mjs` 暫存區清空 | `fsCleanFolder` | 已套①(殘留舊檔會進儲存區) | `failed to clean fdFromStorageTemp` |
 | `syncByBuffer.mjs` 暫存區複製 | `fsCopyFile` | 已套① | `failed to copy file to fdFromStorageTemp` |
 | `syncByBuffer.mjs` 配對清理與 `numKeep` 清理(共 4 處) | `fsDeleteFolder`、`fsDeleteFile` | 已套②(`delHist`;懸空連結自 wsemi 1.9.86 起回 error;指向資料夾之連結亦回 error,不跟進) | `failed to delete history folder`、`failed to delete completion state file` |
-| `sync*.mjs` 各資料夾之建立(共 9 處) | `fsCreateFolder` | 刻意不套:建立失敗於其後之列舉、寫入、清空、同步處呈現;hash 區為指向資料夾之目錄連結時建立回 error 而讀寫可用,加檢查會拒收該配置 | — |
+| `sync*.mjs` 各資料夾之建立(共 9 處:`syncBy1To1.mjs:68`、`:69`,`syncByNTo1.mjs:54`,`syncByBuffer.mjs:128`、`:135`、`:142`、`:149`、`:172`〔僅 `useStorageHash`〕、`:189`〔本輪下載夾〕) | `ensureFolder`(`fsCreateFolder` 加 `followLink: true`) | 已套①(2026-12-22 ds1055,原為「刻意不套」):以 `followLink: true` 使指向資料夾之連結視為已存在(原不套之理由:hash 區為目錄連結時建立回 error 而讀寫可用,加檢查會拒收該配置——以 `followLink` 解決,配置不被拒收);路徑為檔案、懸空連結、上層無法建立或無權限者失敗.`by-1to1`/`by-nto1` 置於既有 `try` 內(失敗記 `event: 'proc'`、`bErr: true`,不呼叫任何使用端函數);`by-buffer` 拋錯(reject) | `failed to create fdFromStorageTempHash`、`failed to create fdSelfStorage`、`failed to create fdFromStorageTempHists`、`failed to create fdFromStorageTempHistStates`、`failed to create fdFromStorageTemp`、`failed to create fdFromStorage`、`failed to create fdFromStorageHash`、`failed to create download folder` |
 
 - 回傳 Promise 之 `fsSyncFolder`、`fsGetFileBasicHash` 以 reject 呈現,不屬本規則.
 - 路徑內外判定:本套件無此類站點(盤點:`git grep -nE "startsWith\(|path\.relative\(|isAbsolute\(" -- src`,唯一命中為 `genHistName` 之名稱前綴比對,非路徑判定).日後新增者用 wsemi `isPathInside`(嚴格版;基準夾本身亦為內時寫 `isPathInside(b, p) || path.relative(b, p) === ''`),不自寫分段或字串前綴比對.
-- 測試:`test/sync-fs-result.test.mjs`(各站點之固定訊息與 `code`、無系統錯誤碼時不設 `code`、中止時儲存區與快取不變、之後各輪回復;清理刪除之記錄與重試、目錄連結與懸空連結).故障以 `node:test` 之 `mock.method(fs, …)` 於指定路徑拋出(wsemi 經同一個 `fs` 物件呼叫).指令:`npm test`.
+- 測試:`test/sync-fs-result.test.mjs`(各站點之固定訊息與 `code`、無系統錯誤碼時不設 `code`、中止時儲存區與快取不變、之後各輪回復;清理刪除之記錄與重試、目錄連結與懸空連結;原子寫入之故障改於 hash 資料夾下之暫存檔寫入呼叫注入).故障以 `node:test` 之 `mock.method(fs, …)` 於指定路徑拋出(wsemi 經同一個 `fs` 物件呼叫).`test/sync-cache-file.test.mjs`(2026-12-22 ds1055:資料夾建立失敗各站〔1to1/nto1 檔占位與 `mkdirSync` EPERM/無 code、順序、buffer 5 個選項夾與本輪下載夾〕、指向資料夾之連結視為已存在、原子寫入〔不縮排之同位元組、無暫存殘留、中途失敗原檔完整、改名失敗〕、BOM、解析失敗之固定訊息與流程).指令:`npm test`.
 
 ## R-STORAGEHASH-01 `by-buffer` 之儲存區 hash 清單與儲存區實際內容一致,清單改變必回報
 
@@ -133,7 +139,7 @@
   4. `hash.json` 內容無法解析(寫入中斷)視為不同而重寫;讀取失敗(`ENOENT` 除外)拋 `failed to read storage hash`;同步已回報有異動之輪不讀.
   5. 儲存區無法列舉(連結根、懸空連結、不存在、讀取失敗)拋 `failed to list fdFromStorage`,不輸出空清單;儲存區不支援連結根.
   6. `fdFromStorageHash` 不得與 `fdFromStorage` 相同(清單檔會列入自身);程式不檢查.
-- 站點全集(盤點指令:`git grep -nE "fpHash|fsGetFiles|readStorageHash|calcHashs" -- src`):`src/syncByBuffer.mjs` 之 `fsGetFiles`、`writeJson`、`readStorageHash`、`calcHashs`、同步前建立、同步後比對與寫入.
+- 站點全集(盤點指令:`git grep -nE "fpHash|fsGetFiles|readStorageHash|calcHashs" -- src`):`src/syncByBuffer.mjs` 之 `fsGetFiles`、`writeJsonFile`(`_syncKit.mjs`,原子寫入)、`readStorageHash`(`fsReadJson`:`ENOENT` 或 `SyntaxError` 回 `null`,其餘 `failed to read storage hash`)、`calcHashs`、同步前建立、同步後比對與寫入.
 - 測試:`test/sync-buffer-hash.test.mjs`(連結根、懸空連結、列舉失敗;寫入失敗後下一輪回報且不重複、首次寫入失敗、同步前建立失敗、寫到一半、清單內容被改、自訂同步回傳 false、清單於同步中消失、讀取失敗;無故障各輪之回報;`WDataSyncer` 之 `change-all` 輪次)、`test/sync-buffer-levels.test.mjs` P1(只列第 1 層).指令:`npm test`.
 
 ## R-FSLEVEL-01 呼叫 wsemi 列舉函數須明給層數,不依賴預設
@@ -179,3 +185,84 @@
   - 通報管道自身出錯不另防護:`srLog.error` 同步拋錯時,該筆之 trace `fail` 與 `error` 事件不發;`srLog.error` 回傳被 reject 之 Promise 時仍成 unhandledRejection.
 - 測試:`test/syncer_listener.test.mjs`(通知型、回覆型、已回覆後他者拋錯、回傳 `pm`、無監聽器、`once` 移除後、async reject、晚到之 reject、未給 `onTrace`、`clear` 後、`srLog.error` 拋錯、`error` 監聽器出錯)、`test/sfcsv_listener.test.mjs`(各派發站點之首個監聽器拋錯、通報管道拋錯、async reject).指令:`npm test`.
 - 測試之同步:`by-orm` 記憶體來源與目標只走微任務,正常之輪必於下一次計時觸發前結束,故「下一次 `tick` 之 `locked` 為 true」即該輪懸置,不必等防懸置上限.
+
+## R-USERFUN-01 使用端回呼(`funProc`/`funRemove`/`funPreEnd`)一律經內部 `callUserFun` 呼叫,各種回傳形態處置一致
+
+- 來源:2026-12-22 ds1055 修正輪 P3(原各站點自寫 `await fun(...).catch(...)`,回呼為同步函數而回傳非 Promise 時,`.catch` 不存在而拋 `TypeError`,錯誤處置因回呼寫法而異).
+- 規則:
+  1. 使用端回呼(`by-1to1` 之 `funProc`〔add、modify〕、`funRemove`、`funPreEnd`,`by-nto1` 之 `funProc`)只經 `src/_syncKit.mjs` 之 `callUserFun(name, fun, ...args)` 呼叫,各站點不自寫 `await fun(...).catch(...)`.`callUserFun` 回傳恆為原生 Promise:同步回傳值、Promise、thenable、同步拋錯、非同步拒絕五種形態皆落入 `.catch`,各站點之處置(記 `srLogError`、`bError`、是否中止)因而一致.
+  2. 回呼不是函數者,`callUserFun` 於呼叫當下同步拋 `TypeError(`${name} is not a function`)`(與直接呼叫之訊息同),由站點既有之 `try`/`catch` 記錄為 `event: 'proc'`;不經 `.catch`.此行為為改前現況,測試以釘住案保留.
+  3. 不新增對外函數(`_syncKit.mjs` 不對外匯出,JSDoc 皆標 `@private`).
+  4. 各站點之處置(事件名、`bError`、是否續行)維持改前:`funProc`(add)`proc-add-call-funProc`、(modify)`proc-modify-call-funProc`、`funRemove` `proc-remove-call-funRemove`,皆 `srLogError` 加 `bError = true` 並續處理其餘檔案,不更新快取;`funPreEnd` `proc-call-funPreEnd`,只記 `srLogError`,不影響 `bError`;`by-nto1` 之 `funProc` `proc-modify-call-funProc` 加 `bError = true`.
+- 站點全集(盤點指令:`git grep --untracked -nE "callUserFun\(" -- src`,命中 6 處:`_syncKit.mjs:45` 為定義,其餘 5 個站點;`git grep --untracked -nE "\b(funProc|funRemove|funPreEnd)\(" -- src` 命中 1 處,為 `WDataSyncer.mjs:34` 之 JSDoc 文字,程式行 0 處直接呼叫):
+
+| 站點 | 回呼 | 呼叫 | 處置(失敗時) |
+|---|---|---|---|
+| `src/syncBy1To1.mjs:88` | `funPreEnd` | `await callUserFun('funPreEnd', funPreEnd)`(由 `callFunPreEnd` 呼叫,於「hash 無變動」提早結束與收尾兩處) | `proc-call-funPreEnd` 只記錄 |
+| `src/syncBy1To1.mjs:167` | `funProc`(add) | `callUserFun('funProc', funProc, {…}, 'add')` | `proc-add-call-funProc`,`bError` |
+| `src/syncBy1To1.mjs:196` | `funProc`(modify) | 同上,`'modify'` | `proc-modify-call-funProc`,`bError` |
+| `src/syncBy1To1.mjs:222` | `funRemove` | `callUserFun('funRemove', funRemove, {…}, 'remove')` | `proc-remove-call-funRemove`,`bError` |
+| `src/syncByNTo1.mjs:110` | `funProc` | `callUserFun('funProc', funProc, r)` | `proc-modify-call-funProc`,`bError` |
+
+- 其他以 `await` 呼叫之使用端函數(不屬 `callUserFun`,`await` 已吸收同步回傳值、thenable、同步拋錯與非同步拒絕,錯誤由所在函數之 `try`/`catch` 或呼叫端處置;以釘住現況之案保留):`syncBy1To1.mjs:115`、`syncByNTo1.mjs:73` 之 `funGetVfpsSrc`;`syncByBuffer.mjs:199`、`:205`、`:211`、`:396` 之 `funProcGetFilesBefore`、`funGetFiles`、`funProcGetFilesAfter`、`funSyncStorage`;`syncByOrm.mjs:36`、`:48`、`:86`、`:93`、`:100` 之 `src.select`、`tar.select`、`tar.insert`、`tar.save`、`tar.del`;`WDataSourceFromCsv.mjs:81` 之 `converter`(`await converter(ltdt)`).
+- 測試:`test/sync-userfun.test.mjs`(90 案:5 個站點各以同步回傳值、Promise、thenable、同步拋錯、非同步拒絕〔另含回傳 `undefined`、拋非 Error 值〕之處置與改前一致;回呼非函數保留現有處置;`await` 站點六種寫法皆被吸收之釘住案);`test/sync-proc-log.test.mjs`(回呼之引數 `({ fn, fpSrc, fpTar }, 'add'|'modify')`、`({ fn, fpSrc: '', fpTar }, 'remove')`、`funProc`〔add、modify〕、`funRemove`、`funPreEnd` 皆於其後之 `done` 紀錄前被 `await` 完成之先後案、modify 站點回呼非函數記 `funProc is not a function`).指令:`npm test`.
+- 變異:2026-12-22 ds1055 以機械變異工具對本輪全部改動行逐一變異(`src` 7 檔,首輪 322 項,移除無效引數後該二行再跑 17 項,共 339 次,無抽樣;含 `callUserFun` 之 `new Promise` 包裝、非函數檢查、各站點之 `await`、事件名、回呼引數):首輪存活 89 項,其中 74 項補案後重跑轉為被殺(補在 `sync-proc-log`、`sync-opt-warn`、`sfcsv_heads`),13 項為等價(各附可重跑證據,例如受 `isfun(funPreEnd)` 保護之站點其名稱引數不可達),2 項為 `rd.int` 多傳之無效第 5 引數(wsemi 只收 4 引數,已自 `src` 移除,改動後之該兩行另跑 17 項變異全被殺);逐項處置見該輪報告之存活清單.
+
+## R-OPT-READ-01 選項(`opt`)之讀取經 wsemi `getOptReader`:只讀自身屬性,無效值改用預設
+
+- 來源:dspec〈輸入參數之檢測機制〉K3(「opt 可省略,給了就檢測;非預期之輸入視為未給,改用預設」)與 V19(`invalid <名稱>: must be <種類描述>`);2026-12-22 ds1055 修正輪 P1、P5、P6、DS2、DS5、DS18.
+- 規則:
+  1. 具有型別或範圍限制之純量選項以 `getOptReader(tag, opt)` 之讀取器讀取:寬鬆讀取 `rd(key, def, check, desc, defDesc)`(無效即用預設)、整數 `rd.int(key, def, spec, desc, defDesc)`、必要之選項 `rd.strict(key, def, check, desc)`(無效或未給即拋錯,訊息 `invalid opt.<key>: must be <desc>`).只讀 `opt` 之**自身屬性**,不讀原型鏈(`Object.prototype` 被污染或以繼承提供之值視為未給).
+  2. `timeInterval`:`rd.int('timeInterval', 20000, { use: 'timer', min: 1 }, …)`;1 至 2147483647 之整數(含數字字串)有效,其餘(`Infinity`、`0`、負數、小數、`'0x10'`、超過 2147483647 者〔`setInterval` 會改為 1 ms〕)改用預設 20000.
+  3. `numKeep`(`by-buffer`):決定歷史資料夾之刪除,屬 dspec〈輸入參數之檢測機制〉§11 之 K3 例外(主控 2026-12-22 裁定,ds1055 回報之衝突):`rd.strictInt('numKeep', 10, { use: 'count' }, …)` 後取 `Math.max(1, …)`;未給取 10;非負整數有效而 0 取 1;給了而無效(`Infinity`、`NaN`、負數、小數、`'0x10'`、空字串、物件、超過計數上限 4294967295 者)即以 `invalid opt.numKeep: must be a non-negative integer` 拒絕該輪,先於建立與刪除任何資料夾;opt 非一般物件者 `invalid opt: must be a readable object`.見 README 改版須知.
+  4. `WDataSyncer` 之五個等待旗標(`waitEmitInsert`、`waitEmitSave`、`waitDel`、`waitEmitChange`、`waitEmitChangeAll`)與 `syncByOrm`、`WDataSourceFromCsv` 之 `key`(非空字串,預設 `'time'`)皆以 `rd` 讀取.
+  5. `WDataSourceFromCsv` 之 `opt.heads` 見 R-CSV-HEADS-01.
+  6. 函數型選項、路徑型選項(`funProc`、`fdFromStorage` 等)與物件型選項(`src`、`tar`、`srLog`)仍以 `get(opt, …)` 讀取,其檢測不屬本規則(各站點自有檢查,或交由後續呼叫拋錯).
+- 站點全集(盤點指令:`git grep --untracked -nE "getOptReader|\brd(\.int|\.strict)?\(" -- src`;2026-12-22 實跑共命中 18 行:`getOptReader` 之 import 與取得 4 檔共 8 行〔`WDataSyncer.mjs:9,53`、`WDataSourceFromCsv.mjs:16,43`、`syncByBuffer.mjs:16,119`、`syncByOrm.mjs:9,26`〕,`rd` 讀取 10 處:`WDataSyncer.mjs:56,59,62,65,68,71`〔`timeInterval` 與五個旗標〕、`WDataSourceFromCsv.mjs:47`〔`heads`,`rd.strict`〕、`:69`〔`key`〕、`syncByBuffer.mjs:120`〔`numKeep`〕、`syncByOrm.mjs:29`〔`key`〕):
+
+| 選項 | 站點 | 讀取 | 無效值之處置 |
+|---|---|---|---|
+| `timeInterval` | `WDataSyncer.mjs:56` | `rd.int`(`use: 'timer'`,`min: 1`) | 預設 20000 |
+| 五個等待旗標 | `WDataSyncer.mjs:59-71` | `rd(…, isbol)` | 預設 `false` |
+| `key` | `syncByOrm.mjs:29` | `rd(…, isestr)` | 預設 `'time'` |
+| `key` | `WDataSourceFromCsv.mjs:69` | `rd(…, isestr)` | 預設 `'time'` |
+| `numKeep` | `syncByBuffer.mjs:121` | `rd.strictInt`(`use: 'count'`)後取 `Math.max(1, …)` | 未給取 10;給了而無效即拒絕該輪 |
+| `heads` | `WDataSourceFromCsv.mjs:47` | `rd.strict` | 同步拋錯(R-CSV-HEADS-01) |
+
+- 測試:`test/sync-opt-read.test.mjs`(`timeInterval` 以假時鐘/計數驗預設值之採用,不實際等待;`numKeep` 之有效與無效值;五個旗標與 `key` 之原型鏈污染案,污染後以 `delete` 還原)、`test/sfcsv_heads.test.mjs` DS18(`key` 只讀自身屬性;未給或無效時以預設 `time` 檢查同檔內重複之鍵);`test/sync-opt-warn.test.mjs`(`opt.debug: true` 時無效值之警告文字逐字釘住,含 tag `w-data-syncer <函數名>`、`must be <描述>`、`using default <預設>`:`timeInterval`、五個旗標、`syncByOrm` 與 `WDataSourceFromCsv` 之 `key`、`numKeep`).指令:`npm test`.
+
+## R-CSV-HEADS-01 `WDataSourceFromCsv` 之 `opt.heads` 為必要之非空陣列,各項為非空字串
+
+- 來源:2026-12-22 ds1055 修正輪 P5;dspec〈輸入參數之檢測機制〉V19/V20.
+- 規則:`opt.heads` 決定 CSV 檔之欄位口徑(CSV 檔不含標題列),未給或不符(非陣列、空陣列、含非字串、含空字串、含孔洞之稀疏陣列、`opt` 非可讀之物件)者,於呼叫當下**同步**拋 `Error('invalid opt.heads: must be a non-empty array of non-empty strings')`(`opt` 非可讀物件時為 wsemi 之 `invalid opt: must be a readable object`),訊息不帶輸入值,不建立監看;建立當下取其副本,其後改寫原陣列不影響本供給器.
+- 站點:`src/WDataSourceFromCsv.mjs:47`(`rd.strict('heads', …)`)與 `:62`(取不到時之拋錯);盤點指令:`git grep --untracked -nE "heads" -- src/WDataSourceFromCsv.mjs`(程式行僅此一組讀取與其後之 `chead`/`join` 使用).
+- 測試:`test/sfcsv_heads.test.mjs`(`describe('heads must be a non-empty array of non-empty strings (P5)')`:25 種無效值各一案、未建立監看、副本不受原陣列改寫影響;有效 `heads` 之既有行為由 `sfcsv.test.mjs` 等全數沿用).指令:`npm test`.
+
+## R-CACHE-READ-01 快取檔與儲存區 hash 檔之讀取失敗與內容無法解析以單一固定訊息處置,流程不變
+
+- 來源:2026-12-22 ds1055 修正輪 P4、DS10.
+- 規則:
+  1. `by-1to1`/`by-nto1` 之 `hash.json` 快取檔以 `readJsonFile(fp, 'failed to read hash cache')`(`chkFsResult(fsReadJson(fp), 訊息)`)讀取;讀取失敗(`ENOENT` 以外之錯誤碼設於 `error.code`)與 JSON 無法解析(`SyntaxError`,無 `code`)同一固定訊息,不帶路徑與檔案內容.檔首一個 BOM 容許.解析失敗後之流程不變(進既有 `catch` 記錄 `event: 'proc'`、`bErr: true` 並中止,不呼叫使用端函數,快取維持原樣);檔案不存在時沿用「首輪」之處置(視為尚無快取).
+  2. `by-buffer` 之儲存區 hash 檔(R-STORAGEHASH-01)以 `fsReadJson` 讀取:`ENOENT` 與 `SyntaxError`(內容無法解析)回 `null`(視為不同而重寫),其餘讀取失敗拋 `failed to read storage hash`.
+  3. `WDataSourceFromCsv` 之 CSV 檔讀取改 `fsReadText` 加 `chkFsResult(…, 'failed to read csv file')`(R-FSRESULT-01).
+  4. 不經 `readJson` 之舊自寫實作(已移除);讀寫 JSON 一律經 `_syncKit.mjs` 之 `readJsonFile`/`writeJsonFile`.
+- 站點全集(盤點指令:`git grep --untracked -nE "readJsonFile\(|fsReadJson\(" -- src`;2026-12-22 實跑命中 5 處:`_syncKit.mjs:74`〔定義〕、`:75`〔`fsReadJson`〕、`syncBy1To1.mjs:106`、`syncByNTo1.mjs:64`、`syncByBuffer.mjs:56`〔`readStorageHash` 之 `fsReadJson`〕,另 import 列不計):
+  - `syncBy1To1.mjs:106`、`syncByNTo1.mjs:64`:`readJsonFile(fpHash, 'failed to read hash cache')`,其後 `isarr` 檢查見 R-SYNC-NONARRAY-01.
+  - `syncByBuffer.mjs:56`:見上第 2 點.
+- 測試:`test/sync-cache-file.test.mjs`(`describe('<mode>: the hash cache file')`:讀取失敗與解析失敗之固定訊息與 `code`、BOM、檔不存在、截斷之 JSON、讀取失敗時不呼叫使用端函數且快取維持原樣;`describe('by-buffer: the storage hash file')`:`ENOENT`/`SyntaxError` 回 `null`、其餘讀取失敗拋固定訊息、BOM).指令:`npm test`.
+
+## R-CACHE-COMPAT-01 快取、hash、保留檔之檔名與格式不變,改前版產生之資料夾可直接續跑
+
+- 來源:2026-12-22 ds1055 修正輪(規則:改前後之持久狀態檔格式不得改變,既有部署之資料夾升版後不得重做全量).
+- 規則:
+  1. `by-1to1`/`by-nto1` 之 `hash.json`(`JSON.stringify` 不縮排之 `[{"id","hash"}]`)、`by-buffer` 之 `hists`/`histstates`/`storage`/`temp`/`hash` 各資料夾與檔名(歷史名稱 20 碼〔`YYYYMMDDHHmmssSSS` 加 3 碼序號〕、完成狀態檔)、儲存區 `hash.json` 之檔名與內容格式,不隨實作更動(寫入改為原子寫入,見 R-FSRESULT-01,檔名與位元組內容相同).
+  2. 以**改前版產生**之資料夾(夾具)續跑:無變動之輪不重新處理(不呼叫 `funProc`/`funRemove`),有變動之輪只處理差異,且寫回之檔位元組內容與改前版一致;`by-buffer` 沿用既有歷史與完成狀態檔,序號接續,保留數(`numKeep`)依舊.
+  3. 夾具由改前版(HEAD 之 `src`)實際產生並入版控:`test/fixtures/compat-old/{1to1/{hash,tar},nto1/hash,buffer/{hash,hists,histstates,storage,temp}}`;日後格式有意變動時須同批更新夾具與本規則並註記破壞性變更(README 改版須知).
+- 測試:`test/sync-compat.test.mjs`(8 案:`by-1to1`、`by-nto1`、`by-buffer`〔`useStorageHash`〕各以夾具複本續跑,斷言各輪之呼叫、目標夾與 hash 檔之位元組內容、歷史夾保留).此檔於改前版(HEAD `src`)與修改後皆綠,屬釘住現行行為之案,不具先紅後綠;夾具改寫為斷言基準,不得為遷就實作而重產.指令:`npm test`.
+
+## R-SRLOG-01 日誌函數之取得經單一實作 `getSrLog`,呼叫時保留 `srLog` 為接收者
+
+- 來源:2026-12-22 ds1055 修正輪 DS3(原五處各自複製 `srLogInfo`/`srLogError` 包裝).
+- 規則:`WDataSyncer`、`syncByOrm`、`syncBy1To1`、`syncByNTo1`、`syncByBuffer` 以 `getSrLog(opt)`(`src/_syncKit.mjs`)取得 `{ srLogInfo, srLogError }`,不自寫包裝.`srLog` 未給或其 `info`/`error` 非函數者該項為空函數;呼叫時才經 `srLog[name](...args)` 取用(保留 `this`,使 `srLog` 為類別實例或依賴 `this` 之物件時可用,不於建立時取出後脫離呼叫).
+- 站點全集(盤點指令:`git grep --untracked -nE "getSrLog|get\(srLog|srLog\[" -- src`;2026-12-22 實跑命中:定義 `_syncKit.mjs:19`、其內 `:22`、`:24`,與 5 個呼叫站點〔`WDataSyncer.mjs:74`、`syncByOrm.mjs:32`、`syncBy1To1.mjs:43`、`syncByNTo1.mjs:29`、`syncByBuffer.mjs:176`〕、各檔之 import 列(5)及 `_syncKit.mjs:102` 之 export 列,共 14 行;`_syncKit.mjs` 以外之 `get(srLog`/`srLog[` 為 0,指令 `git grep --untracked -nE "get\(srLog|srLog\[" -- src | grep -vc _syncKit` 之輸出為 0):
+- 測試:`test/sync-srlog.test.mjs`(四個同步函數各 2 案:以類別實作之 log 器〔方法內用 `this`〕可用且無 error 紀錄、`srLog` 未給/`info` 與 `error` 非函數/只給 `error` 時不拋錯;另 `WDataSyncer` 1 案驗 `info` 與 `error` 皆以方法呼叫);`test/sync-proc-log.test.mjs`(三個同步函數各輪之 `proc` 開始紀錄 `{ event: 'proc', msg: 'start...', time }` 與完成紀錄 `{ event: 'proc', msg: 'done', time, timeSpent: '<整秒>s' }` 之欄位與值〔以假時鐘凍結,`timeSpent` 為整秒捨去〕、`secSince` 之 0/999/1000/1999/2000/2999 ms 邊界、`by-1to1` 之 `fdSrcStorage` 非資料夾紀錄 `fdSrcStorage[<路徑>] does not exist` 並回 `{ b: false, bErr: true }`).指令:`npm test`.

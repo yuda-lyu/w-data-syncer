@@ -4,30 +4,13 @@ import isEqual from 'lodash-es/isEqual.js'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
-import isfun from 'wsemi/src/isfun.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
-import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
-import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import ltdtDiffByKey from 'wsemi/src/ltdtDiffByKey.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
-import fsReadText from 'wsemi/src/fsReadText.mjs'
-import fsWriteText from 'wsemi/src/fsWriteText.mjs'
-import chkFsResult from 'wsemi/src/chkFsResult.mjs'
-import ot from 'dayjs'
-
-
-function readJson(fp) {
-    let c = chkFsResult(fsReadText(fp), 'failed to read hash cache')
-    return JSON.parse(c)
-}
-
-
-function writeJson(fp, obj, opt = {}) {
-    let j = JSON.stringify(obj)
-    chkFsResult(fsWriteText(fp, j), 'failed to write hash cache')
-}
+import now2str from 'wsemi/src/now2str.mjs'
+import { getSrLog, callUserFun, ensureFolder, readJsonFile, writeJsonFile, secSince } from './_syncKit.mjs'
 
 
 let syncByNTo1 = async (opt = {}) => {
@@ -37,33 +20,18 @@ let syncByNTo1 = async (opt = {}) => {
     if (!isestr(fdFromStorageTempHash)) {
         fdFromStorageTempHash = `./_fromStorageTempHash`
     }
-    if (!fsIsFolder(fdFromStorageTempHash)) {
-        fsCreateFolder(fdFromStorageTempHash)
-    }
 
     //params
     let funGetVfpsSrc = get(opt, 'funGetVfpsSrc')
     let funProc = get(opt, 'funProc')
 
-    //srLog
-    let srLog = get(opt, 'srLog', null)
-
-    //srLogInfo
-    let srLogInfo = get(srLog, 'info', null)
-    if (!isfun(srLogInfo)) {
-        srLogInfo = () => {}
-    }
-
-    //srLogError
-    let srLogError = get(srLog, 'error', null)
-    if (!isfun(srLogError)) {
-        srLogError = () => {}
-    }
+    //srLogInfo, srLogError
+    let { srLogInfo, srLogError } = getSrLog(opt)
 
     //ts
-    let ts = ot()
+    let ts = Date.now()
 
-    srLogInfo({ event: 'proc', msg: 'start...', time: ts.format('YYYY-MM-DDTHH:mm:ssZ') })
+    srLogInfo({ event: 'proc', msg: 'start...', time: now2str() })
 
     //rr
     let rr = {
@@ -82,6 +50,9 @@ let syncByNTo1 = async (opt = {}) => {
 
     try {
 
+        //資料夾建立失敗(路徑為檔案、懸空連結、上層無法建立、無權限等)即以固定訊息中止本輪, 不續行呼叫使用端函數, 由下方catch記錄(系統錯誤碼設於code)
+        ensureFolder(fdFromStorageTempHash, 'failed to create fdFromStorageTempHash')
+
         //fpHash
         let fpHash = `${fdFromStorageTempHash}/hash.json`
 
@@ -90,7 +61,7 @@ let syncByNTo1 = async (opt = {}) => {
 
         //check
         if (fsIsFile(fpHash)) {
-            hashsOld = readJson(fpHash)
+            hashsOld = readJsonFile(fpHash, 'failed to read hash cache')
 
             //check, 快取內容須為陣列, 與解析失敗同處置(拋錯由下方catch記錄並中止本輪), 非陣列不視同無快取, 否則來源會全量送出, 或靜默不同步且快取被覆寫
             if (!isarr(hashsOld)) {
@@ -135,8 +106,8 @@ let syncByNTo1 = async (opt = {}) => {
 
         srLogInfo({ event: `proc-modify-call-funProc`, msg: 'start...' })
 
-        //funProc
-        await funProc(r)
+        //funProc, 經callUserFun呼叫: 同步回傳值、Promise、thenable、同步拋錯、非同步拒絕皆同一處置(記錄錯誤事件並使本輪不更新hash)
+        await callUserFun('funProc', funProc, r)
             .catch((err) => {
                 srLogError({ event: `proc-modify-call-funProc`, msg: getErrorMessage(err) })
                 bError = true
@@ -150,8 +121,8 @@ let syncByNTo1 = async (opt = {}) => {
         }
         else {
 
-            //writeJson
-            writeJson(fpHash, hashsNew)
+            //writeJsonFile, 原子寫入(同資料夾暫存檔再改名), 寫入中途失敗時原快取仍完整
+            writeJsonFile(fpHash, hashsNew, 'failed to write hash cache')
 
         }
 
@@ -163,11 +134,10 @@ let syncByNTo1 = async (opt = {}) => {
         bError = true
     }
 
-    //te
-    let te = ot()
-    let s = te.diff(ts, 'second')
+    //s
+    let s = secSince(ts)
 
-    srLogInfo({ event: 'proc', msg: 'done', time: te.format('YYYY-MM-DDTHH:mm:ssZ'), timeSpent: `${s}s` })
+    srLogInfo({ event: 'proc', msg: 'done', time: now2str(), timeSpent: `${s}s` })
 
     //rr
     rr = {

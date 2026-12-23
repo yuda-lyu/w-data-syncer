@@ -239,7 +239,7 @@ describe('sync-nonarray', function() {
 
             let rr = await syncBy1To1(opt)
 
-            //[R]解析失敗之處置為本規則之對照: 結果形狀與非陣列相同(訊息為JSON.parse之訊息, 不比對文字)
+            //[R]解析失敗之處置為本規則之對照: 結果形狀與非陣列相同(訊息為固定訊息'failed to read hash cache', 於sync-cache-file測試比對文字)
             assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
             assert.strict.deepStrictEqual(map(logs.error, 'event'), ['proc'])
             assert.strict.deepStrictEqual(calls, { funProc: 0, funRemove: 0, funPreEnd: 0 })

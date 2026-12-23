@@ -85,3 +85,20 @@
 - **測試資料設計**:歷史資料夾內放子層之檔(`deep.txt`、`deeper.txt`)與名稱為「新時間戳+序號」之子資料夾(005),完成狀態區放子資料夾內之檔(名稱為新時間戳+序號 003):窮舉時,序號變 006(P2)、子層資料夾被當不完整歷史而刪(P3)、子層檔被當孤立狀態檔而刪(P4)、子層檔併入儲存區(P5);儲存區另放第 2、3 層之檔,以自訂 `funSyncStorage` 保留之,驗 `hash.json` 只含第 1 層(P1).P2~P5 共用一輪之結果,每個站點之變異各紅其專屬案(P2 變異另紅 P4,因序號改變使狀態檔名稱之配對亦變).
 - **變異做法**:鏡像根(`./tmp/` 下只複製變異版 `src/syncByBuffer.mjs` 與測試檔,不建目錄連結;裸名匯入向上解析至本套件之 `node_modules`);各站點之錨點為「函數名加現行之第 1、第 2 引數」之完整呼叫文字,須恰出現一次,否則整批中止;每站點三種變異(省略第 2 參數、舊寫法數字、`{ levelLimit: 2 }`)加 1 個對照,共 16 次執行皆符合預期.
 - **`dist/` 與 `docs/` 內為發布時打包之舊 wsemi,不手改**,下次發布重新產製.
+
+## 修正輪 ds1055(2026-12-22):選項讀取、使用端回呼、快取檔讀寫、資料夾建立之統一處置
+
+- **修前基準之取法**:把 HEAD 之 `src` 複製到 `./tmp/<案名>/base/src`,新測試與夾具複製到 `base/test/`(夾具、新增之測試檔皆不在 HEAD),以該複本之根為工作目錄、`--no-parallel` 跑單檔,取得「改前紅」案名單;`src` 複本以 `git archive`/`git show` 取 HEAD 時注意 `core.autocrlf=true` 下之換行(本輪夾具不含 LF,不受影響).新增之內部檔 `_syncKit.mjs` 為未追蹤檔,`git grep` 預設不搜,盤點指令一律加 `--untracked`.
+- **相容夾具由改前版實際產生**:以 HEAD 之 `src` 跑真實輪次產生 `1to1`/`nto1` 之 `hash.json`、`by-buffer` 之歷史/完成狀態/儲存區/hash 資料夾,入版控為 `test/fixtures/compat-old/`;相容案(`sync-compat`)於改前版與修改後皆綠(釘住現行行為,不具先紅後綠),其鑑別力由「原子寫入後位元組內容不變」「無變動輪不重處理」等斷言與變異提供.夾具含 `hash.json` 不縮排之原文,斷言以位元組比對.
+- **原子寫入使既有測試之故障注入點改變**:`fsWriteTextAtomic` 先寫同夾暫存檔再改名,原以 `mock.method(fs, 'writeFileSync', …)` 比對 `hash.json` 路徑注入故障者(`sync-fs-result`、`sync-buffer-hash`)須改比對「hash 資料夾內之寫入」(`fp.includes('/hash/')`);「寫到一半」案不能再靠中斷之 `writeFileSync` 製造半截檔(原子寫入不會留下),改直接以 `writeFileSync` 寫入截斷內容代表外力損毀.
+- **資料夾建立之結果必須檢查,但連結根要保留**:`fsCreateFolder` 回 `{ error }` 而不拋錯,原各站點丟棄結果(靜默);改 `chkFsResult` 後,指向資料夾之連結(junction/symlink)會被 `fsCreateFolder` 判為建立失敗(原不檢查時,後續讀寫經連結照常可用),故一律傳 `{ followLink: true }`(連結指向資料夾視為已存在).路徑為檔案、懸空連結、上層無法建立者才失敗;`by-1to1`/`by-nto1` 之建立放進既有 `try`(失敗記 `event: 'proc'` 與 `bErr`,不呼叫任何使用端函數),`by-buffer` 拋錯(reject).
+- **`callUserFun` 之寫法**:`new Promise((resolve) => resolve(fun(...args)))` 一次涵蓋同步回傳值、Promise、thenable、同步拋錯(進 `reject`)與非同步拒絕;回呼不是函數時於呼叫當下同步拋 `TypeError`(而非進 `.catch`),保持改前「非函數」之處置(由站點既有 `try`/`catch` 記 `event: 'proc'`),測試以釘住案保留.
+- **`getOptReader` 之行為**(wsemi 1.9.121):只讀 `opt` 自身屬性;`rd(key, def, check, desc, defDesc)` 無效回預設,`rd.int` 回「轉換後之數字」(數字字串亦接受,`'0x10'`、`'Infinity'`、小數、超過上限者視為無效)、`rd.strict` 無效即拋 `invalid opt.<key>: must be <desc>`,且陣列以參考回傳——須在檢查函數內取副本,否則呼叫後改寫原陣列會影響已建立之供給器(`heads` 即如此);`opt` 非可讀物件時 `rd.strict` 拋 `invalid opt: must be a readable object`.測試以暫時污染 `Object.prototype` 驗「只讀自身屬性」,每案 `finally` 還原,並在該行加 `// eslint-disable-next-line no-extend-native`.
+- **`timeInterval` 之測試不等待**:以 `mock.timers` 假時鐘或攔截 `setInterval` 取得實際傳入之間隔值,斷言預設 20000 之採用;不以真實時鐘等待一輪.
+- **JSDoc 與內部檔**:`_syncKit.mjs` 不對外匯出,但其 JSDoc 區塊若無 `@private` 會被 jsdoc 收進文件(`global.html`);全部標 `@private` 並以暫存輸出夾重建驗證(不動 `docs/`).
+- **刪除或搬移功能前先對照規則帳本**:`syncByOrm` 之 `kp`/`haskey` 疑為死碼(DS7),帳本與狀態未列,依規則只提出不刪.
+- **機械變異(mutcheck)之跑法與存活者**:改動行近 330 項變異,整批並行預估逾 3 小時;改分四組(依檔)、`--bail --test-timeout 20000`、測試檔依相關度排序,每組 9~20 分鐘,存活者一個要 60 餘秒(串行且逐個跑完整套),殺掉者約 1 秒;補案後以 `--rerun <首輪夾> --ids … --out <新夾> --test-files <新測試>` 只重跑存活者,結果由工具回寫首輪 `survivors.md`,處置欄再以腳本補「補案:<killedBy>」或「等價:<可重跑之證據>」.跑期間 `src` 與所選測試檔不得編輯(`src` 為變異後內容,原檔讀 `<out>/orig/`).
+- **機械變異發現之死引數**:`rd.int(key, def, spec, desc)` 只收 4 個引數(`rd.int.length` 為 4,預設值之說明由 wsemi 自 `def` 推得),先前多傳之第 5 個引數(`'20000'`、`'10'`)無作用,被 `arg-undef` 變異判為存活後才發現;`rd(key, def, check, desc, defDesc)` 才收 5 個.呼叫 wsemi 函式前先以 `fn.length` 或原始碼核對簽章,不憑印象照搬同族函式之引數個數.
+- **`getOptReader` 之警告每行程每 tag 與 key 只出一次**(`warnOnce`):驗警告文字之測試(`sync-opt-warn`)每個 tag 與 key 只放一案,同一鍵之多種無效值不能各驗一次警告;警告只在 `opt.debug === true` 且給 `funLog` 時由 `funLog(msg)` 輸出,以 `[w-data-syncer ` 開頭篩出本套件之訊息.
+- **等價變異之辨認**:①`rd.strict` 之檢查函數誤回 true 後,仍有 `heads === null` 之同訊息後備拋錯(兩條路徑訊息逐字相同);②async 函式內 `return await x` 與 `return x`;③旗標只經 `if (flag)` 判真假,預設 `false` 與 `undefined` 同;④`get(x, k, null)` 與 `get(x, k, undefined)` 經 `isfun` 同為 false;⑤受 `isfun(fn)` 保護之站點,其傳給 `callUserFun` 之名稱引數不可達.各附可重跑之指令於 `survivors.md` 處置欄,不寫「看起來等價」.
+- **用 `sfcsv_heads` 之預設鍵案殺掉 `key` 預設值變異**:`key` 預設 `'time'` 只在「同檔內主鍵重複」之檢查才有可觀察差異(`key` 為 undefined 時 `ltdtDiffByKey` 回空結果而不檢查),故案例須讓重複主鍵之檔經預設 `key` 被拒;只驗首次載入內容之案殺不掉.

@@ -46,7 +46,6 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import path from 'path'
-import fs from 'fs'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import map from 'lodash-es/map.js'
@@ -61,8 +60,10 @@ import evEmit from 'wsemi/src/evEmit.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import ispm from 'wsemi/src/ispm.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsReadText from 'wsemi/src/fsReadText.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import pmQueue from 'wsemi/src/pmQueue.mjs'
 import ltdtDiffByKey from 'wsemi/src/ltdtDiffByKey.mjs'
 import fsWatchFolder from 'wsemi/src/fsWatchFolder.mjs'
@@ -76,29 +77,43 @@ import wdc from 'w-data-csv/src/WDataCsv.mjs'
  *
  * 資料列處理：解析CSV後先剔除空列(無欄位，或全部欄位皆為空白字串，如空行、只有逗號之行、只有空白之行；只要有任一欄位非空白即保留)，其餘列不動。記憶體只存可比對之資料：首次載入(及舊側無資料之存檔)時，新資料須先通過與 wsemi ltdtDiffByKey 相同之檢測(各列須為物件且有key欄位，key值須為非空字串或有限數字，同一檔內key不得重複)，不符則不寫入記憶體、不送出insert(壞資料不進記憶體，亦不送到下游)，錯誤以console.log記錄，檔案修正後之下一次變更視同首次載入，以insert送出全部。檔案內容變更時以key對記憶體內該檔之舊資料比對(同上檢測，不符即拋錯)，比對與轉換(converter)皆成功後才更新記憶體並送出change事件；任一步拋錯時記憶體維持舊資料(錯誤以console.log記錄，不送出change事件)，檔案修正後之下一次變更會對舊資料比對，不遺失。
  * @param {string} fd - 要監控的資料夾路徑
- * @param {Object} [opt={}] - 設定物件
- * @param {Array} [opt.heads=[]] - CSV 檔案無標題列時使用之欄位名稱陣列
- * @param {String} [opt.key='time'] - 用於比對新舊數據的 key，其值於同一檔內須為非空字串且不得重複
- * @param {Function} [opt.converter] - 轉換函數，輸入 ltdt 回傳轉換後之 ltdt(可為 async)
+ * @param {Object} opt - 設定物件，須為一般物件(給了非一般物件，如陣列、字串、類別實例者，拋 Error('invalid opt: must be a readable object'))，只讀其自有屬性
+ * @param {Array} opt.heads - 必要，CSV 檔案之欄位名稱陣列(非空陣列，各項為非空字串；CSV 檔不含標題列，以此命名各欄)；未給或不符者於呼叫當下同步拋 Error('invalid opt.heads: must be a non-empty array of non-empty strings')(訊息不含輸入值)，不建立監看。建立當下取其副本，其後改寫原陣列不影響本供給器
+ * @param {String} [opt.key='time'] - 用於比對新舊數據的 key，其值於同一檔內須為非空字串且不得重複；非非空字串者視為未給(取預設)
+ * @param {Function} [opt.converter] - 轉換函數，輸入 ltdt 回傳轉換後之 ltdt(可為 async；回傳值含非原生 thenable 皆以 await 取值)
  * @param {Function} [opt.onTrace=null] - 觀察回調函數，原樣轉交給監看資料夾之 wsemi fsWatchFolder 的 opt.onTrace，故事件與其相同：於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次週期輪詢(含 watching 為是否已有 watcher、exists 為監看路徑目前是否為資料夾)；'watch' 時為 chokidar 之 watcher 剛建立；'ready' 時為 chokidar 初始掃描完成(此後新增之檔案才會被偵測)；'emit' 時為偵測到一個檔案事件(含 kind 為 add、change、unlink、addDir、unlinkDir，fp 為路徑，src 為 'watcher' 或 'timer')；'error' 時為 watcher 自身出錯；'unwatch' 時為開始關閉 watcher；'closed' 時為 watcher 已關閉；'clear' 時為 clear 被呼叫(僅首次)。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響偵測，預設 null
  * @returns {EventEmitter} - 具有 select 方法的事件發射器
  */
 function WDataSourceFromCsv(fd, opt = {}) {
 
-    //heads
-    let heads = get(opt, 'heads', [])
+    //rd
+    let rd = getOptReader('w-data-syncer WDataSourceFromCsv', opt)
+
+    //heads, 必要(決定資料口徑): 非空陣列且各項為非空字串, 不符即同步拋錯, 不建立監看; 取副本(rd.strict所回傳之陣列為opt內原陣列, 其後被改寫不應影響本供給器), 孔洞(稀疏陣列之空位)視為無效
+    let heads = null
+    rd.strict('heads', null, (v) => {
+        if (!Array.isArray(v) || v.length === 0) {
+            return false
+        }
+        let cp = []
+        for (let i = 0; i &lt; v.length; i++) {
+            if (!isestr(v[i])) {
+                return false
+            }
+            cp.push(v[i])
+        }
+        heads = cp
+        return true
+    }, 'a non-empty array of non-empty strings')
+    if (heads === null) {
+        throw new Error('invalid opt.heads: must be a non-empty array of non-empty strings')
+    }
 
     //chead
-    let chead = ''
-    if (size(heads) > 0) {
-        chead = join(heads, ',')
-    }
+    let chead = join(heads, ',')
 
     //key
-    let key = get(opt, 'key')
-    if (!isestr(key)) {
-        key = 'time'
-    }
+    let key = rd('key', 'time', isestr, 'a non-empty string', `'time'`)
 
     //converter
     let converter = get(opt, 'converter')
@@ -108,16 +123,9 @@ function WDataSourceFromCsv(fd, opt = {}) {
         }
     }
 
-    //getLtdtFmt
+    //getLtdtFmt, converter之回傳值(同步值、Promise、非原生thenable)一律以await取值
     let getLtdtFmt = async(ltdt) => {
-        let ltdtFmt = []
-        if (true) {
-            ltdtFmt = converter(ltdt)
-            if (ispm(ltdtFmt)) {
-                ltdtFmt = await ltdtFmt
-            }
-        }
-        return ltdtFmt
+        return await converter(ltdt)
     }
 
     //ev
@@ -147,11 +155,9 @@ function WDataSourceFromCsv(fd, opt = {}) {
     //readCsv
     let readCsv = async (fp) => {
 
-        //c
-        let c = fs.readFileSync(fp, 'utf8')
-        if (isestr(chead)) {
-            c = chead + '\n' + c
-        }
+        //c, 讀取失敗以固定訊息拋錯(不含路徑, 系統錯誤碼設於code), 由呼叫端之.catch記錄
+        let c = chkFsResult(fsReadText(fp), 'failed to read csv file')
+        c = chead + '\n' + c
         // console.log('c', c)
 
         //ltdt
@@ -399,7 +405,7 @@ export default WDataSourceFromCsv
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:41:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:08:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
