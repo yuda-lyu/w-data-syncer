@@ -1,6 +1,6 @@
 //sync-proc-log.test.mjs: 各同步函數之proc起訖日誌與使用端回呼之呼叫形狀 (規則帳本R-SRLOG-01、R-USERFUN-01)
 //  規則: 日誌事件名與欄位不變(event、msg、time、timeSpent), time為now2str()之字串, timeSpent為整秒數加's';
-//        by-1to1之fdSrcStorage不存在時記錄固定訊息並回{ b: false, bErr: true }; 使用端回呼之呼叫引數與等待完成之順序固定
+//        by-1to1之fdSrcStorage不存在時記錄固定訊息(不帶路徑)並回{ b: false, bErr: true, errs }; 使用端回呼之呼叫引數與等待完成之順序固定
 //  以node:test之mock.timers凍結Date, 使時間欄與耗時可決定性斷言(只mock Date, setTimeout維持真實)
 import assert from 'assert'
 import fs from 'fs'
@@ -168,7 +168,7 @@ describe('sync-proc-log', function() {
 
     describe('by-1to1: fdSrcStorage that is not a folder', function() {
 
-        it('should record the fixed message, return { b: false, bErr: true } and call no callback', async function() {
+        it('should record the fixed message without the path, return b false and bErr true with the error, and call no callback', async function() {
             let k = mk1('nosrc', 'by-1to1')
             let calls = []
             let fdNo = `${fdRoot}/nosrc/not-exist`
@@ -184,8 +184,10 @@ describe('sync-proc-log', function() {
                     calls.push('funPreEnd')
                 },
             })
-            assert.strict.deepStrictEqual(r, { b: false, bErr: true })
-            assert.strict.deepStrictEqual(k.lg.errors, [{ event: 'proc', msg: `fdSrcStorage[${fdNo}] does not exist` }])
+            let msg = 'invalid opt.fdSrcStorage: must be an existing directory'
+            assert.strict.deepStrictEqual(r, { b: false, bErr: true, errs: r.errs })
+            assert.strict.deepStrictEqual(r.errs.map((e) => e.message), [msg])
+            assert.strict.deepStrictEqual(k.lg.errors, [{ event: 'proc', msg }])
             assert.strict.deepStrictEqual(calls, [])
         })
 

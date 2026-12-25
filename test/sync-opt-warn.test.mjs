@@ -89,6 +89,27 @@ describe('sync-opt-warn', function() {
         assert.strict.deepStrictEqual(lg.msgs, [])
     })
 
+    it('syncByBuffer: should warn when useStorageHash is not a boolean, then use false', async function() {
+        let lg = mkLog()
+        let r = await syncByBuffer(async (fdDw) => {
+            fs.writeFileSync(`${fdDw}/a.txt`, 'A1', 'utf8')
+            return []
+        }, {
+            fdFromStorageTempHists: `${fdRoot}/hists`,
+            fdFromStorageTempHistStates: `${fdRoot}/states`,
+            fdFromStorageTemp: `${fdRoot}/temp`,
+            fdFromStorage: `${fdRoot}/storage`,
+            fdFromStorageHash: `${fdRoot}/hash`,
+            useStorageHash: 'x',
+            debug: true,
+            funLog: lg.funLog,
+        })
+        assert.strict.deepStrictEqual([r, fs.existsSync(`${fdRoot}/hash`)], [{ b: true }, false])
+        assert.strict.deepStrictEqual(lg.msgs, [
+            '[w-data-syncer syncByBuffer] invalid opt.useStorageHash: must be a boolean, using default false',
+        ])
+    })
+
     it('WDataSourceFromCsv: should warn when key is not a non-empty string, then use "time"', async function() {
         let lg = mkLog()
         let fd = `${fdRoot}/csv`

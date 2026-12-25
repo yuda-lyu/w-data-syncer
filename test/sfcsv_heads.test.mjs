@@ -300,7 +300,7 @@ describe('sfcsv_heads', function() {
                     assert.strict.deepStrictEqual(s.pb.errs.length, 1)
                     assert.strict.deepStrictEqual(s.pb.errs[0].tag, 'readInsert catch')
                     assert.strict.deepStrictEqual(/^invalid ltdtNew\[1\]: must have a unique primary key \(duplicated with ltdtNew\[0\]\)/.test(s.pb.errs[0].message), true)
-                    assert.strict.deepStrictEqual(await s.om.select(), [])
+                    await assert.rejects(s.om.select(), { message: 'failed to select: some csv files are not loaded' })
                 }
                 finally {
                     await s.close()
@@ -308,6 +308,58 @@ describe('sfcsv_heads', function() {
             })
 
         }
+
+    })
+
+    //-------------------------------------------------------------------------
+
+    describe('converter and onTrace read only the own property of opt', function() {
+
+        it('should ignore a converter and an onTrace inherited from the prototype chain', async function() {
+            let calls = []
+            // eslint-disable-next-line no-extend-native
+            Object.prototype.converter = () => {
+                calls.push('converter')
+                return []
+            }
+            //只計監看之事件: 相依套件內部之佇列另有同名選項, 不屬本套件
+            // eslint-disable-next-line no-extend-native
+            Object.prototype.onTrace = (e) => {
+                if (e.type === 'ready' || e.type === 'emit') {
+                    calls.push(e.type)
+                }
+            }
+            let om = null
+            let rows = null
+            try {
+                let fd = `${fdTmp}/fun-proto`
+                fsCreateFolder(fd)
+                fs.writeFileSync(`${fd}/h0.csv`, 't1,1\nt2,2\n', 'utf8')
+                om = WDataSourceFromCsv(fd, { heads })
+                rows = await om.select()
+            }
+            finally {
+                delete Object.prototype.converter
+                delete Object.prototype.onTrace
+                if (om) {
+                    om.clear()
+                }
+            }
+            assert.strict.deepStrictEqual([rows, calls], [[r1, r2], []])
+        })
+
+        it('should return the rows as they are and keep reading when the converter or onTrace is not a function', async function() {
+            let fd = `${fdTmp}/fun-invalid`
+            fsCreateFolder(fd)
+            fs.writeFileSync(`${fd}/h0.csv`, 't1,1\nt2,2\n', 'utf8')
+            let om = WDataSourceFromCsv(fd, { heads, converter: 'x', onTrace: 5 })
+            try {
+                assert.strict.deepStrictEqual(await om.select(), [r1, r2])
+            }
+            finally {
+                om.clear()
+            }
+        })
 
     })
 
@@ -357,7 +409,7 @@ describe('sfcsv_heads', function() {
                 try {
                     await s.pb.until(0, 1, 'insert error')
                     assert.strict.deepStrictEqual(s.pb.errs, [{ tag: 'readInsert catch', message: 'conv-boom', code: undefined }])
-                    assert.strict.deepStrictEqual(await s.om.select(), [])
+                    await assert.rejects(s.om.select(), { message: 'failed to select: some csv files are not loaded' })
                 }
                 finally {
                     await s.close()
@@ -374,7 +426,7 @@ describe('sfcsv_heads', function() {
 
         for (let code of ['EACCES', null]) {
 
-            it(`should log 'failed to read csv file' ${code ? `with code ${code}` : 'without a code'} and no part of the path, and read it on the next change`, async function() {
+            it(`should log 'failed to read csv file' ${code ? `with code ${code}` : 'without a code'} and no part of the path, and load it by itself once it can be read`, async function() {
                 let orig = fs.readFileSync
                 let hit = { n: 0 }
                 mock.method(fs, 'readFileSync', function(...args) {
@@ -388,18 +440,17 @@ describe('sfcsv_heads', function() {
                 let s = mkSource(`read-${code}`, 't1,1\n', { heads, key: 'time' })
                 try {
                     await s.pb.until(0, 1, 'read error')
-                    mock.restoreAll()
-
                     assert.strict.deepStrictEqual(hit.n >= 1, true)
                     assert.strict.deepStrictEqual(s.pb.errs[0].tag, 'readInsert catch')
                     assert.strict.deepStrictEqual(s.pb.errs[0].message, 'failed to read csv file')
                     assert.strict.deepStrictEqual(s.pb.errs[0].code, code === null ? undefined : code)
-                    assert.strict.deepStrictEqual(await s.om.select(), [])
+                    await assert.rejects(s.om.select(), { message: 'failed to select: some csv files are not loaded' })
 
-                    //可讀取後下一次變更視同首次載入, 以insert送出
-                    s.write('t1,1\nt2,2\n')
+                    //可讀取後自行重試, 視同首次載入, 以insert送出; 重試期間同一原因不重複記錄
+                    mock.restoreAll()
                     await s.pb.until(1, 1, 'insert after recovery')
-                    assert.strict.deepStrictEqual(s.pb.msgs[0].ltdt, [r1, r2])
+                    assert.strict.deepStrictEqual([s.pb.msgs[0].type, s.pb.msgs[0].ltdt], ['insert', [r1]])
+                    assert.strict.deepStrictEqual(await s.om.select(), [r1])
                 }
                 finally {
                     mock.restoreAll()

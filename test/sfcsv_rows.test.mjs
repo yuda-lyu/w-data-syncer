@@ -189,7 +189,7 @@ describe('sfcsv_rows', function() {
                 await s.pb.until(0, 1, 'refused')
                 assert.strict.deepStrictEqual(s.pb.errs.length, 1)
                 assert.strict.deepStrictEqual(/^invalid ltdtNew\[0\]: must have a primary key of a non-empty string or a finite number/.test(s.pb.errs[0].message), true)
-                assert.strict.deepStrictEqual(await s.om.select(), [])
+                await assert.rejects(s.om.select(), { message: 'failed to select: some csv files are not loaded' })
             }
             finally {
                 await s.close()
@@ -320,13 +320,13 @@ describe('sfcsv_rows', function() {
                 let s = mkSource(`first-bad-${label.replace(/ /g, '-')}`, bad)
                 try {
 
-                    //[R]首次載入之資料不可比對: 記錄錯誤(readInsert), 不送出insert(壞資料不污染下游), 記憶體維持空
+                    //[R]首次載入之資料不可比對: 記錄錯誤(readInsert), 不送出insert(壞資料不污染下游), 記憶體維持空而select()拒絕(不以空資料冒充)
                     await s.pb.until(0, 1, 'bad first load')
                     assert.strict.deepStrictEqual(s.pb.errs.length, 1)
                     assert.strict.deepStrictEqual(s.pb.errs[0].tag, 'readInsert catch')
                     assert.strict.deepStrictEqual(/^invalid ltdtNew\[/.test(s.pb.errs[0].message), true)
                     assert.strict.deepStrictEqual(summary(s.pb.msgs), [])
-                    assert.strict.deepStrictEqual(await s.om.select(), [])
+                    await assert.rejects(s.om.select(), { message: 'failed to select: some csv files are not loaded' })
 
                     //[R]檔案修正後之變更: 該檔尚未載入成功, 視同首次載入以insert送出全部
                     s.write(v1)
@@ -379,11 +379,10 @@ describe('sfcsv_rows', function() {
         })
 
         it(`should load a file whose first load failed (the converter threw) with insert when the file changes next, instead of failing for ever`, async function() {
-            //首次載入時轉換函數拋錯(僅一次): 該檔未進記憶體; 其後之變更不得因記憶體無此檔而永遠拋錯
+            //首次載入時轉換函數拋錯: 該檔未進記憶體; 其後之變更不得因記憶體無此檔而永遠拋錯
             let armed = true
             let converter = (ltdt) => {
                 if (armed) {
-                    armed = false
                     throw new Error('converter boom')
                 }
                 return ltdt
@@ -392,9 +391,10 @@ describe('sfcsv_rows', function() {
             try {
                 await s.pb.until(0, 1, 'first load fail')
                 assert.strict.deepStrictEqual(s.pb.errs, [{ tag: 'readInsert catch', message: 'converter boom' }])
-                assert.strict.deepStrictEqual(await s.om.select(), [])
+                await assert.rejects(s.om.select(), { message: 'failed to select: some csv files are not loaded' })
 
                 //[R]該檔尚未載入成功, 其後之變更視同首次載入, 以insert送出全部
+                armed = false
                 s.write(v3)
                 await s.pb.until(1, 1, 'next change')
                 assert.strict.deepStrictEqual(summary(s.pb.msgs), [{ type: 'insert', ltdt: [r1, r2b, r3] }])

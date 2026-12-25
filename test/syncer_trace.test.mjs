@@ -205,7 +205,7 @@ describe('syncer_trace', function() {
         })
         let eDone = await tr.next((e) => e.type === 'done', 'first round')
         ev.clear()
-        assert.strict.deepStrictEqual(eDone, { type: 'done', round: 1, ok: true, b: false, bErr: true })
+        assert.strict.deepStrictEqual(eDone, { type: 'done', round: 1, ok: false, b: false, bErr: true })
     })
 
     it(`should notify clear once, and not notify anything after clear even when a round is still running`, async function() {
@@ -294,14 +294,14 @@ describe('syncer_trace', function() {
     let outsExpected = [
         ['insert', '[{"id":"a","value":1},{"id":"b","value":2}]'],
         ['change', '{"type":"insert","items":[{"id":"a","value":1},{"id":"b","value":2}]}'],
-        ['change-all', '{"b":true,"del":[],"insert":[{"id":"a","value":1},{"id":"b","value":2}],"same":[],"save":[]}'],
+        ['change-all', '{"b":true,"bErr":false,"del":[],"insert":[{"id":"a","value":1},{"id":"b","value":2}],"same":[],"save":[]}'],
         ['insert', '[{"id":"c","value":3}]'],
         ['change', '{"type":"insert","items":[{"id":"c","value":3}]}'],
         ['save', '[{"id":"a","value":1.5}]'],
         ['change', '{"type":"save","items":[{"id":"a","value":1.5}]}'],
         ['del', '[{"id":"b","value":2}]'],
         ['change', '{"type":"del","items":[{"id":"b","value":2}]}'],
-        ['change-all', '{"b":true,"del":[{"id":"b","value":2}],"insert":[{"id":"c","value":3}],"same":[],"save":[{"id":"a","value":1.5}]}'],
+        ['change-all', '{"b":true,"bErr":false,"del":[{"id":"b","value":2}],"insert":[{"id":"c","value":3}],"same":[],"save":[{"id":"a","value":1.5}]}'],
     ]
 
     it(`should behave the same when onTrace is not given`, async function() {

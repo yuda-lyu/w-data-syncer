@@ -200,9 +200,10 @@ describe('sync-diff-throw', function() {
             rr = await syncBy1To1(opt)
 
             //[R]比對拋錯: 中止本輪(bErr), 記錄一筆錯誤事件, 不呼叫funProc/funRemove, 目標夾不變
-            assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+            assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
             assert.strict.deepStrictEqual(map(logs.error, 'event'), ['proc'])
             assert.strict.deepStrictEqual(/^invalid ltdtNew\[/.test(get(logs.error, '0.msg')), true)
+            assert.strict.deepStrictEqual(map(rr.errs, 'message'), map(logs.error, 'msg')) //errs即所記錄之錯誤
             assert.strict.deepStrictEqual(calls.funProc, ['add:a.txt', 'add:b.txt'])
             assert.strict.deepStrictEqual(calls.funRemove, 0)
             assert.strict.deepStrictEqual(calls.funPreEnd, nPreEnd)
@@ -258,9 +259,10 @@ describe('sync-diff-throw', function() {
             rr = await syncByNTo1(opt)
 
             //[R]比對拋錯: 中止本輪(bErr), 記錄一筆錯誤事件, 不呼叫funProc
-            assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+            assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
             assert.strict.deepStrictEqual(map(logs.error, 'event'), ['proc'])
             assert.strict.deepStrictEqual(/^invalid ltdtNew\[/.test(get(logs.error, '0.msg')), true)
+            assert.strict.deepStrictEqual(map(rr.errs, 'message'), map(logs.error, 'msg')) //errs即所記錄之錯誤
             assert.strict.deepStrictEqual(calls.length, 1)
 
             //[R]hash快取維持原文(未提交新狀態)

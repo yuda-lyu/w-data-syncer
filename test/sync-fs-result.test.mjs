@@ -186,7 +186,8 @@ describe('sync-fs-result', function() {
 
                     //讀取失敗: 本輪中止, 固定訊息, 不呼叫任何使用端回呼, 快取不變
                     assert.strict.deepStrictEqual(hit.n, 1)
-                    assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+                    assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
+                    assert.strict.deepStrictEqual(map(rr.errs, (e) => [e.message, e.code]), [['failed to read hash cache', code || undefined]])
                     let entry = { event: 'proc', msg: 'failed to read hash cache' }
                     assert.strict.deepStrictEqual(c.errors, [code ? { ...entry, code } : entry])
                     assert.strict.deepStrictEqual(c.calls, [])
@@ -201,7 +202,7 @@ describe('sync-fs-result', function() {
 
             for (let code of ['ENOSPC', null]) {
 
-                it(`${mode}: should log the fixed message ${code ? `with code ${code}` : 'without a code'} and resend next round when the hash cache cannot be written`, async function() {
+                it(`${mode}: should log the fixed message ${code ? `with code ${code}` : 'without a code'} , call no callback and send next round when the hash cache cannot be written`, async function() {
                     let c = mkCase(mode)
 
                     let hit = failOn('writeFileSync', inHashFolder, code)
@@ -212,11 +213,10 @@ describe('sync-fs-result', function() {
                     assert.strict.deepStrictEqual(rr.bErr, true)
                     let entry = { event: 'proc', msg: 'failed to write hash cache' }
                     assert.strict.deepStrictEqual(c.errors, [code ? { ...entry, code } : entry])
-                    assert.strict.deepStrictEqual(c.calls, sentAll)
+                    assert.strict.deepStrictEqual(c.calls, [])
                     assert.strict.deepStrictEqual(fs.existsSync(`${c.fdHash}/hash.json`), false)
 
-                    //下一輪重送, 快取寫入
-                    c.calls.length = 0
+                    //下一輪送出, 快取寫入
                     assert.strict.deepStrictEqual((await c.run()).bErr, false)
                     assert.strict.deepStrictEqual(c.calls, sentAll)
                     assert.strict.deepStrictEqual(fs.existsSync(`${c.fdHash}/hash.json`), true)
@@ -362,7 +362,7 @@ describe('sync-fs-result', function() {
             assert.strict.deepStrictEqual(fs.existsSync(c.storage) ? fs.readdirSync(c.storage) : [], [])
         })
 
-        it(`should reject at the creating step when fdFromStorageTemp is a dangling link`, async function() {
+        it(`should reject before creating any folder when fdFromStorageTemp is a dangling link`, async function() {
             let c = mkBuf()
             let fdGone = `${fdRoot}/gone`
             fs.mkdirSync(fdGone)
@@ -372,8 +372,154 @@ describe('sync-fs-result', function() {
 
             let err = await catchErr(c.run({ 'a.txt': 'A1' }))
 
-            assertFsError(err, 'failed to create fdFromStorageTemp', undefined)
-            assert.strict.deepStrictEqual(fs.existsSync(fdGone), false)
+            //懸空連結無從判定實際位置, 於建立任何資料夾之前即拒絕(R-FD-SEPARATE-01)
+            assertFsError(err, 'invalid opt.fdFromStorageTempHists, opt.fdFromStorageTempHistStates, opt.fdFromStorageTemp, opt.fdFromStorage: must be paths whose real location can be read', undefined)
+            assert.strict.deepStrictEqual([fs.existsSync(fdGone), fs.existsSync(c.storage)], [false, false])
+        })
+
+    })
+
+    //-------------------------------------------------------------------------
+
+    //保留輪數內之歷史夾不是資料夾或無法讀取(R-BUF-HIST-02): 中止本輪而不動儲存區, 只存在於該輪之檔不得因此被移除
+    describe('by-buffer: a kept history folder that is not a folder or cannot be read', function() {
+
+        let msg = 'failed to read history folder'
+        let name = '20200101000001'
+
+        //mkHist, 已完成一輪: 該輪之歷史夾有old.txt, 儲存區亦有
+        let mkHist = async (part) => {
+            let c = mkBuf(part)
+            fs.mkdirSync(`${c.hists}/${name}`, { recursive: true })
+            fs.writeFileSync(`${c.hists}/${name}/old.txt`, 'O', 'utf8')
+            fs.mkdirSync(c.states, { recursive: true })
+            fs.writeFileSync(`${c.states}/${name}`, 'done', 'utf8')
+            fs.mkdirSync(c.storage, { recursive: true })
+            fs.writeFileSync(`${c.storage}/old.txt`, 'O', 'utf8')
+            return c
+        }
+
+        //toLink, 歷史夾移到他處並換成指向該處之連結
+        let toLink = (c) => {
+            let fp = `${c.hists}/${name}`
+            fs.renameSync(fp, `${fdRoot}/moved`)
+            fs.symlinkSync(path.resolve(`${fdRoot}/moved`), fp, 'junction')
+            links.push(fp)
+        }
+
+        //toFolder, 換回資料夾
+        let toFolder = (c) => {
+            fs.rmSync(links.pop())
+            fs.renameSync(fs.existsSync(`${fdRoot}/moved`) ? `${fdRoot}/moved` : `${fdRoot}/gone`, `${c.hists}/${name}`)
+        }
+
+        let cases = [
+            ['a link to a folder', toLink, toFolder, undefined],
+            ['a link whose target is gone', (c) => {
+                toLink(c)
+                fs.renameSync(`${fdRoot}/moved`, `${fdRoot}/gone`)
+            }, toFolder, undefined],
+            ['a folder that cannot be read', () => {
+                failOn('readdirSync', endsWith(`/hists/${name}`), 'EPERM')
+            }, () => mock.restoreAll(), 'EPERM'],
+        ]
+        for (let [kind, breakIt, restore, code] of cases) {
+
+            it(`should reject with the fixed message, leave the storage and the history as they are, and go on after it is restored (${kind})`, async function() {
+                let c = await mkHist()
+                breakIt(c)
+                let err = await catchErr(c.run({ 'n.txt': 'N' }))
+                assertFsError(err, msg, code)
+                assert.strict.deepStrictEqual([snapshot(c.storage), c.errors, listNames(c.states).includes(name)], ['old.txt=O', [], true])
+
+                restore(c)
+                await c.run({ 'm.txt': 'M' })
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'm.txt=M, n.txt=N, old.txt=O')
+            })
+
+        }
+
+        it(`should only log it when it is beyond numKeep`, async function() {
+            let c = await mkHist({ numKeep: 1 })
+            toLink(c)
+            await c.run({ 'n.txt': 'N' })
+            assert.strict.deepStrictEqual(c.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name, msg: 'failed to delete history folder' }])
+            assert.strict.deepStrictEqual([snapshot(c.storage), snapshot(`${fdRoot}/moved`)], ['n.txt=N', 'old.txt=O'])
+        })
+
+        //kinds: [名稱, 歷史夾移走後, 以何物占其名稱], 目標不存在之連結與檔案於列舉結果內不是資料夾
+        let kinds = [
+            ['a link to a folder', (fp) => fs.symlinkSync(path.resolve(`${fdRoot}/moved`), fp, 'junction')],
+            ['a link whose target is gone', (fp) => fs.symlinkSync(path.resolve(`${fdRoot}/gone`), fp, 'junction')],
+            ['a file', (fp) => fs.writeFileSync(fp, 'F', 'utf8')],
+        ]
+        for (let [kind, put] of kinds) {
+            it(`should be tried again in every round when it is beyond numKeep, and be deleted once it is a folder (${kind})`, async function() {
+                let c = mkBuf({ numKeep: 1 })
+                await c.run({ 'o.txt': 'O' })
+                let [nm] = listNames(c.hists)
+                let fp = `${c.hists}/${nm}`
+                fs.renameSync(fp, `${fdRoot}/moved`)
+                put(fp)
+                links.push(fp)
+
+                //第一輪起完成狀態檔即已刪除, 其後各輪仍須再試
+                for (let i = 0; i < 3; i++) {
+                    c.errors.length = 0
+                    await c.run({ 'n.txt': `N${i}` })
+                    assert.strict.deepStrictEqual(c.errors.map(({ event, name, msg }) => [event, name, msg]), [['proc-numKeep-fromStorageTempHists', nm, 'failed to delete history folder']])
+                    assert.strict.deepStrictEqual([snapshot(c.storage), snapshot(`${fdRoot}/moved`), listNames(c.states).includes(nm)], [`n.txt=N${i}`, 'o.txt=O', false])
+                }
+
+                fs.rmSync(links.pop())
+                fs.renameSync(`${fdRoot}/moved`, fp)
+                c.errors.length = 0
+                await c.run({ 'n.txt': 'N3' })
+                assert.strict.deepStrictEqual([c.errors, listNames(c.hists).includes(nm)], [[], false])
+            })
+        }
+
+        it(`should leave files not named as a history alone and log nothing for them`, async function() {
+            let c = mkBuf({ numKeep: 1 })
+            fs.mkdirSync(c.hists, { recursive: true })
+            let names = ['1234567890123456789', '123456789012345678901', '12345678901234567890.txt', 'note.txt']
+            for (let name of names) {
+                fs.writeFileSync(`${c.hists}/${name}`, 'keep', 'utf8')
+            }
+            for (let i = 0; i < 3; i++) {
+                await c.run({ 'n.txt': `N${i}` })
+            }
+            assert.strict.deepStrictEqual(c.errors, [])
+            assert.strict.deepStrictEqual(names.filter((name) => fs.readFileSync(`${c.hists}/${name}`, 'utf8') === 'keep'), names)
+            assert.strict.deepStrictEqual([snapshot(c.storage), listNames(c.hists).length], ['n.txt=N2', names.length + 1])
+        })
+
+        it(`should make WDataSyncer send one error event and fail the round`, async function() {
+            let c = await mkHist()
+            toLink(c)
+            let rec = createRecorder()
+            let evs = []
+            let ev = WDataSyncer('by-buffer', {
+                ...c.opt,
+                funGetFiles: async (fdDw) => {
+                    fs.writeFileSync(`${fdDw}/n.txt`, 'N', 'utf8')
+                },
+                timeInterval: 20,
+                onTrace: rec.onTrace,
+            })
+            for (let k of ['error', 'change', 'change-all']) {
+                ev.on(k, (v) => evs.push([k, v.message]))
+            }
+            try {
+                let done = await rec.next((e) => e.type === 'done', 'done')
+                ev.clear()
+                assert.strict.deepStrictEqual([done.ok, evs], [false, [['error', msg]]])
+                assert.strict.deepStrictEqual(c.errors, [{ event: 'compareAndSync', msg }])
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'old.txt=O')
+            }
+            finally {
+                ev.clear()
+            }
         })
 
     })

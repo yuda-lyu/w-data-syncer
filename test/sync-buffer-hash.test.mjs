@@ -191,8 +191,8 @@ describe('sync-buffer-hash', function() {
 
             let err = await catchErr(run({ 'a.txt': 'A1' }, mkOpt()))
 
-            //建立資料夾之結果須檢查(R-FSRESULT-01): 懸空連結既非資料夾亦非不存在, 於建立步驟即以固定訊息中止, 不續行至列舉
-            assertFsError(err, 'failed to create fdFromStorage', undefined)
+            //懸空連結無從判定實際位置, 於建立任何資料夾之前即以固定訊息拒絕(R-FD-SEPARATE-01), 不續行至列舉
+            assertFsError(err, 'invalid opt.fdFromStorageTempHists, opt.fdFromStorageTempHistStates, opt.fdFromStorageTemp, opt.fdFromStorage, opt.fdFromStorageHash: must be paths whose real location can be read', undefined)
             assert.strict.deepStrictEqual(fs.existsSync(fpHash), false)
             assert.strict.deepStrictEqual(fs.existsSync(fdReal), false)
         })
@@ -355,6 +355,33 @@ describe('sync-buffer-hash', function() {
 
         }
 
+        for (let code of ['EPERM', 'EBUSY']) {
+
+            it(`should reject with the fixed message and code ${code}, not synchronizing nor rebuilding the hash file, when its state cannot be read, and still report the earlier change once it can`, async function() {
+                let opt = mkOpt()
+                await run({ 'a.txt': 'A1' }, opt)
+
+                //前一輪已同步而hash檔未寫成, 其異動尚未回報
+                failOn('writeFileSync', isHashWrite, 'ENOSPC')
+                await catchErr(run({ 'a.txt': 'A2' }, opt))
+                mock.restoreAll()
+
+                let hit = failOn('lstatSync', isHash, code)
+                failOn('statSync', isHash, code)
+                let err = await catchErr(run({ 'a.txt': 'A3' }, opt))
+                mock.restoreAll()
+
+                assert.strict.deepStrictEqual(hit.thrown > 0, true)
+                assertFsError(err, 'failed to read storage hash', code)
+                assert.strict.deepStrictEqual([storageFiles(), readHash()], [{ 'a.txt': 'A2' }, md5Of({ 'a.txt': 'A1' })])
+
+                assert.strict.deepStrictEqual(await run({ 'a.txt': 'A2' }, opt), { b: true })
+                assert.strict.deepStrictEqual(readHash(), md5Of({ 'a.txt': 'A2' }))
+                assert.strict.deepStrictEqual(await run({ 'a.txt': 'A2' }, opt), { b: false })
+            })
+
+        }
+
         it('should not need to read the hash file in a round whose synchronization changed the storage', async function() {
             let opt = mkOpt()
             await run({ 'a.txt': 'A1' }, opt)
@@ -376,7 +403,7 @@ describe('sync-buffer-hash', function() {
     describe('rounds without failures', function() {
 
         it('should report exactly the rounds that changed the storage and keep the hash file equal to the storage', async function() {
-            let opt = mkOpt()
+            let opt = mkOpt({ allowEmptySource: true }) //含儲存區有檔而下載為空之輪
             let steps = [
                 [{}, false],
                 [{}, false],

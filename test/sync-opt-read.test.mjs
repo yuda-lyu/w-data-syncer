@@ -13,6 +13,7 @@ import syncByBuffer from '../src/syncByBuffer.mjs'
 import syncByOrm from '../src/syncByOrm.mjs'
 import WDataSyncer from '../src/WDataSyncer.mjs'
 import { createRecorder } from './tools/syncerTraceKit.mjs'
+import { createTar } from './tools/syncFixture.mjs'
 
 
 describe('sync-opt-read', function() {
@@ -255,18 +256,13 @@ describe('sync-opt-read', function() {
 
     describe('WDataSyncer: the five wait flags read only own properties (DS2)', function() {
 
-        //rows: 一輪產生insert(時間3,4)、save(時間1)、del(時間9)
+        //rows: 一輪產生insert(時間3,4)、save(時間1)、del(時間10); 目標端為反映寫入之替身
         let mkOpt = (extra) => {
             return {
                 src: {
                     select: async () => [{ time: '1', v: 1 }, { time: '3', v: 3 }, { time: '4', v: 4 }, { time: '9', v: 9 }],
                 },
-                tar: {
-                    select: async () => [{ time: '1', v: 0 }, { time: '9', v: 9 }, { time: '10', v: 10 }],
-                    insert: async () => {},
-                    save: async () => {},
-                    del: async () => {},
-                },
+                tar: createTar([{ time: '1', v: 0 }, { time: '9', v: 9 }, { time: '10', v: 10 }], 'time').tar,
                 timeInterval: 20000,
                 ...extra,
             }
@@ -348,7 +344,7 @@ describe('sync-opt-read', function() {
             return {
                 inserted,
                 tar: {
-                    select: async () => [],
+                    select: async () => [...inserted],
                     insert: async (items) => {
                         inserted.push(...items)
                     },

@@ -14,7 +14,12 @@ A tool for data detection and synchronization.
 ## 何時用 / 不適用
 - 適用:定時將來源資料單向同步至目標 ORM,依 key 算出新增、更新與刪除(`by-orm`)
 - 適用:來源為檔案時,定時呼叫自訂之 `funGetFiles` 取得檔案並同步至儲存資料夾(`by-buffer`),或依檔案雜湊偵測變動後呼叫處理函數(`by-1to1`、`by-nto1`)
-- 適用:監看 CSV 資料夾,取得新增、變更與刪除之資料列(`WDataSourceFromCsv`,自 `src/WDataSourceFromCsv.mjs` 匯入;CSV 檔須無表頭列、無 BOM,欄名以必要之 `opt.heads` 給定)
+- 適用:監看 CSV 資料夾,取得新增、變更與刪除之資料列(`WDataSourceFromCsv`,自 `src/WDataSourceFromCsv.mjs` 匯入;CSV 檔須無表頭列,欄名以必要之 `opt.heads` 給定;檔首之 BOM 會去除;監看之路徑須為資料夾本身,不可為連結,名稱不可以 `~` 結尾;夾內全部檔案皆視為 CSV)
+- 使用條件:寫入 CSV 之程式宜先寫暫存檔再改名,暫存檔置於監看資料夾之外(同一磁碟),或以 `~` 結尾命名:寫入停頓超過 2 秒者,無從分辨是否已寫完
+- 使用條件:一個目標、一組狀態資料夾只能由一個同步器使用.同一行程內之狀態資料夾相同或互相包含者,後到之同步器每輪報錯;不同行程之間不偵測,須由外部排程避免
+- 使用條件:使用端函數(`select`、`insert`、`save`、`del`、`funGetFiles`、`funGetVfpsSrc`、`funProc`、`funRemove`、`funPreEnd`、`funSyncStorage`,及 `WDataSourceFromCsv` 之 `converter`)與等待型事件之 `pm` 回覆須自帶時限:未結束前其後各次觸發都略過,本套件不設逾時
+- 使用條件:`funProc`、`funRemove` 須可重複執行,中斷或失敗後同一檔案會再處理一次
+- 使用條件:來源讀取失敗時,`src.select`、`funGetFiles`、`funGetVfpsSrc` 須拋錯,不可回傳空清單(見下方〈When the source cannot be read〉)
 - 不適用:雙向同步
 - 不適用:來源資料會減少且須同步刪除者(`by-orm` 於來源筆數少於目標時整輪略過,新增與更新亦不寫入)
 - 不適用:伺服端與瀏覽器間之資料同步請用 w-sync-webdata 或 w-serv-webdata;FTP、SFTP 資料夾同步請用 w-ftp;只需依清單差異逐項呼叫處理函數者請用 w-data-scheduler
@@ -24,7 +29,7 @@ A tool for data detection and synchronization.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WDataSyncer | mode, opt, [opt.src], [opt.tar], [opt.key], [opt.funGetFiles], [opt.numKeep], [opt.useStorageHash], [opt.fdFromStorageHash], [opt.fdFromStorageTempHash], [opt.funGetVfpsSrc], [opt.funProc], [opt.funRemove], [opt.timeInterval], [opt.waitEmitInsert], [opt.waitEmitSave], [opt.waitDel], [opt.waitEmitChange], [opt.waitEmitChangeAll], [opt.srLog], [opt.onTrace] | 資料單向同步程序 |
+| WDataSyncer | mode, opt, [opt.src], [opt.tar], [opt.key], [opt.funGetFiles], [opt.allowEmptySource], [opt.fdFromStorageTempHists], [opt.fdFromStorageTempHistStates], [opt.fdFromStorageTemp], [opt.fdFromStorage], [opt.numKeep], [opt.useStorageHash], [opt.fdFromStorageHash], [opt.fdSrcStorage], [opt.fdSelfStorage], [opt.fdFromStorageTempHash], [opt.funGetVfpsSrc], [opt.funProc], [opt.funRemove], [opt.funPreEnd], [opt.timeInterval], [opt.waitEmitInsert], [opt.waitEmitSave], [opt.waitDel], [opt.waitEmitChange], [opt.waitEmitChangeAll], [opt.srLog], [opt.onTrace] | 資料單向同步程序 |
 | WDataSourceFromCsv | fd, opt, opt.heads, [opt.key], [opt.converter], [opt.onTrace] | 檔案CSV來源數據供給器 |
 
 <!-- wpt:api:end -->
@@ -37,10 +42,10 @@ npm i w-data-syncer
 ```
 
 #### Observing events with `opt.onTrace`:
-`WDataSyncer` and `WDataSourceFromCsv` accept an optional `opt.onTrace` callback. It is called synchronously with a frozen event object `{ type, ... }` when something happens inside, so that tests (and diagnostics) can synchronize on events instead of waiting for a number of milliseconds. It is optional: when it is not given, nothing changes. A callback that throws, returns a rejected promise, or is not a function never affects the sync. No event is reported after `clear()`.
+`WDataSyncer` and `WDataSourceFromCsv` accept an optional `opt.onTrace` callback. It is called synchronously with a frozen event object `{ type, ... }` when something happens inside, so that tests (and diagnostics) can synchronize on events instead of waiting for a number of milliseconds. It is optional: when it is not given, nothing changes. A callback that throws, returns a rejected promise, or is not a function never affects the sync.
 
-- `WDataSyncer` events (`type`): `tick` (`n`, `locked`), `begin` (`round`), `emit` (`round`, `name`, `kind`, `size`), `fail` (`round`, `msg`), `done` (`round`, `ok`, `b`, `bErr`), `clear`.
-- `WDataSourceFromCsv` forwards `opt.onTrace` to the folder watcher (`fsWatchFolder` of wsemi), so its events are `tick`, `watch`, `ready`, `emit` (`kind`, `fp`, `src`), `error`, `unwatch`, `closed`, `clear`.
+- `WDataSyncer` events (`type`): `tick` (`n`, `locked`), `begin` (`round`), `emit` (`round`, `name`, `kind`, `size`), `fail` (`round`, `msg`), `done` (`round`, `ok`, `b`, `bErr`), `clear`. No event is reported after `clear()`.
+- `WDataSourceFromCsv` forwards the events of the folder watcher (`fsWatchFolder` of wsemi) as they are, so its events are `tick`, `watch`, `ready`, `emit` (`kind`, `fp`, `src`), `error`, `unwatch`, `closed`, `clear`. After `clear()`, `clear` and `unwatch` are followed by `closed` when the watcher has really been closed.
 
 ```alias
 import WDataSyncer from 'w-data-syncer/src/WDataSyncer.mjs'
@@ -56,6 +61,71 @@ let ev = WDataSyncer('by-1to1', {
     },
 })
 ```
+
+#### When the source cannot be read:
+Inside this package, "the source really has no files" and "the source cannot be read" can only be told apart by how the user function returns:
+
+| What happened at the source | What the user function should do | What this package does |
+| --- | --- | --- |
+| Reading failed, connection lost, unauthorized, wrong settings | throw or reject | the round fails, nothing is deleted |
+| Forgot to return, or returned the wrong type | (not an array) | the round fails with `invalid funGetVfpsSrc result: must be an array` |
+| Listing succeeded, there are no files, and there is no earlier data either | `[]`, or leave the download folder empty | normal, no change |
+| Listing succeeded, there are no files, but there is earlier data | `[]`, or leave the download folder empty | **the round fails by default**, nothing is deleted |
+| Same as above, and the source is known to be allowed to become empty | `[]`, or leave the download folder empty, with `opt.allowEmptySource: true` | everything is deleted according to the empty list |
+
+- An unmounted mount point, an offline network drive or a mistyped folder also gives an empty list, which cannot be told apart from a source that was really emptied. This is why an empty source is refused by default.
+- `opt.allowEmptySource` (boolean, default `false`) applies to `by-1to1`, `by-nto1` and `by-buffer`. Any other type (including `'true'` and `1`) fails the round with `invalid opt.allowEmptySource: must be a boolean`. Before setting it to `true`, make sure that the listing function throws when the source is offline instead of returning an empty list.
+- `by-orm` does not read this option: a round whose source is empty, or has fewer rows than the target, is skipped as a whole.
+- Limitation: only "everything is gone" is refused. When the list lacks just some of the files, those files are regarded as removed; this package cannot tell the difference.
+- With `by-buffer`, the check is made on the files of all kept download rounds (`numKeep`), and only when `fdFromStorage` already has something in it.
+- With `by-1to1` and `by-nto1`, "earlier data" means the files in the hash cache. The only exception is a file of `by-1to1` whose adding ended in a failure of `funProc`: when only such files are left, an empty list is accepted and they are passed on as deleted. A file whose adding was interrupted (the process ended, or the cache could not be written after it) does count, because it may have been written completely. So does every file of a `by-nto1` round in which `funProc` failed, because the batch may have written some of them: when the source is really emptied after that, give `opt.allowEmptySource: true` to have them deleted.
+
+#### Failures and events:
+- Every failure of a round is written once to `srLog.error` and sent once through the `error` event with the original error; the `done` trace of that round has `ok: false`. Two kinds of failure are only recorded and do not make the round fail: a failure of `funPreEnd`, and a failure to delete an old or incomplete download round of `by-buffer` (it is tried again in the next round).
+- Data events list only what was really done. `by-orm` reads the target once more (`tar.select()`) after a round that wrote something, and only the rows found to be written are listed; `by-1to1` lists only the files whose callback succeeded, and the failed files are processed again in the next round; `by-nto1` counts the whole batch as done or failed.
+- `by-1to1` and `by-nto1` write `hash.json` twice in a round with changes: before the first callback, with every changed file marked as not finished, and after the last one, with the result. The second write is left out when `funProc` of `by-nto1` fails: the marks stay as they are. When only the order of the files has changed, `by-nto1` marks every file, because `funProc` may stop halfway: when that round is not finished, `funProc` is called again in the next round with every file in `diff`, and there is a `modify` event with all of them although their content is the same. When the first write fails, no callback is called and one `error` event is sent. When the process ends in between, a callback fails or the second write fails, the files that are still marked are processed in the next round, even if the source is back to its previous content by then. A file whose adding failed is sent as `add` again, or passed to `funRemove` when it has left the source.
+- The files in the lists passed to `funProc` of `by-nto1` (`add`, `diff`, `del` and `same`) do not come in the order of the source: `diff` and `same` follow the order recorded in `hash.json`. When the files have to be merged in order, follow the list that `funGetVfpsSrc` gives.
+- When it cannot be found out whether `hash.json` exists (it is in use, no permission), the round fails with `failed to read hash cache` (`by-1to1`, `by-nto1`) or `failed to read storage hash` (`by-buffer` with `useStorageHash`), with the system error code in `code`. This is not taken as a first run: `by-1to1` and `by-nto1` call no callback, `by-buffer` leaves `fdFromStorage` as it is, `hash.json` is not written, and the next round after the cause is gone goes on from it.
+- A source file whose name changes only in the case of letters is an added file and a deleted one. Where the file system ignores the case of names, both are the same file in the target. `by-1to1` notices this from the file system: it does not call `funRemove` for the former name and lists it as removed. When processing the file under the name that is kept fails in the same round, the former name is not listed, and both are done in the next round. When the source had both names and one of them is removed, the target file may hold the content of the removed one, so the file that is kept is processed once more in the next round. When the state of the target file cannot be read (it is in use, no permission), `funRemove` is not called: the removal fails with `failed to read the state of the target file` and is done in the next round. Only `<fdSelfStorage>/<name>` is looked at: when `funProc` writes to a name of its own, `funRemove` itself has to make sure that the file was not written for another name of the source. On a file system that gives no identity of a file and whose real paths do not tell either, `funRemove` is called as for any other file. `by-nto1` passes both names to `funProc` (`add` and `del`): process `del` before `add` there, or the file just written is deleted.
+- `by-buffer` fails the round with `failed to read history folder` when the folder of a kept download round is not a folder (for example it was replaced by a link) or cannot be read; `fdFromStorage` is left as it is. Beyond `numKeep` such an entry does not fail the round: deleting it is tried again in every round, and each failure is recorded.
+- When a trigger comes while the previous round is still running, it is skipped and a `warn` event is sent: `{ event: 'compareAndSync', msg: 'previous round is still running, skip', round, numSkip, timeRun }`.
+- `WDataSourceFromCsv` sends an `error` event `(err, { op, fn })` when a file cannot be loaded, compared or converted, or when a `change` listener fails; without an `error` listener the error is written to the console. The same failure of the same file is reported once. A file that cannot be read (in use, no permission) is tried again by itself at intervals of at least 1 second.
+- `select()` of `WDataSourceFromCsv` can be called right after creation. It waits for the first scan (5 seconds at most), lists the files on the disk, loads what is new or different, removes what is gone, and gives the rows once every listed file was found to agree with the memory at some time after the call. This does not depend on events, so it also holds when the folder was moved away, replaced by another one or changed without an event. While it waits, `by-orm` sends `warn` events, not `error` events. The cost grows with the number of files, because every call reads the state of each of them.
+- A row that is in the source during the whole call is in the result of `select()`, also when it is moved to another file meanwhile, with the three exceptions below. For this, all files are listed and compared again, 5 times at most, when a file is gone, when a file no longer has a key it had before (also when `converter` leaves the row out or changes its key), or when a file never loaded before is changed between the listing and its first loading in another way than by appending (it counts as appended when everything it had when it was listed is still at its beginning, leaving out a last character that was not complete yet and reserved space at the end that was not filled yet; for this, a file that was just written and never loaded is read once more while the files are listed, and again at the end of the listing when it was changed meanwhile). What changes after a file was compared, and files that appear after the listing, are not waited for: files that are appended to in turns do not keep the call from returning, nor do new files that keep coming and are each written for some seconds. The call still waits until each listed file that was just written has not changed for 2 seconds. A new file that cannot be read while it is being written, which is usual when it is put in by copying, cannot be checked for this, so all files are compared again, and `select()` can reject when such files are put in one after another: use a temporary file and rename it, as described below. The result is not the content of all files at one instant.
+- The three exceptions are:
+  1. A row that is moved into a file and out of it again between two loadings of that file, or that is moved while the files are being listed out of a file that was never loaded and is not seen by that listing (it is deleted at once, or moved several times), can be missing from one result. So can a row of a file that was just written and never loaded, when what is appended before the first loading makes that row invalid (`converter` leaves it out because of a later row, or the last row had no line break yet and is continued into another row) and the row is moved to a file that was already compared. The same holds when the last row of such a file has no line break, its key stands at the end of the row and ends in a character that is not valid UTF-8 (as in a Big5 file), in U+FFFD or in a NUL, and that row is rewritten into another one. The next call has it.
+  2. A row that is moved to a file that was loaded before and whose content is bad now (for example a repeated key) is missing until that file is corrected, because the last valid content of the file is given. `select()` does not reject then: one file that stays bad would stop the whole synchronization.
+  3. When a file keeps being written at intervals of less than 2 seconds, or files keep disappearing or losing rows, `select()` rejects. No row is missing in this case. A `converter` that keeps only a part of the rows (the last N rows, or the last few minutes), so that old rows drop out as new ones are appended, makes every append count as losing rows: with several files that are appended to often, `select()` rejects all the time. Do such filtering on the result of `select()` instead.
+- In the first two cases `by-orm` deletes the row from the target (unless the source has fewer rows than the target, then the round is skipped) and inserts it again in a later round. Fields that only the target keeps for that row are lost.
+- When rows are moved to another file, a row added there before it is removed here can be in the result twice (`by-orm` then reports the repeated key and writes nothing in that round), and a row removed here before it is added there is not in the source in between (`by-orm` can delete it and insert it again). Moving a whole file by renaming it has neither problem.
+- A file whose times are less than 2 seconds old is read after its size and times have not changed for 2 seconds; an older one is read at once. A writer that pauses for more than 2 seconds cannot be told apart from one that has finished: write to a temporary file and rename it. Keep the temporary file outside the watched folder (on the same disk), or end its name with `~`: every other file in the folder, whatever its extension, is read as CSV.
+- `select()` rejects with `failed to select: some csv files are not loaded` instead of leaving rows out, so a sync that uses it as the source writes nothing in that round. It does so when a file has never been loaded successfully; when a file cannot be read now; when a folder inside cannot be listed or the state of a file cannot be read (no permission, a link whose target is gone); when a file is still being written after 30 seconds of waiting (counted for each file; the time taken by other files and by `converter` does not count); and when files are still disappearing, losing rows, or changing before their first loading in another way than by appending, after all files were compared again 5 times. It works again once the cause is gone. A file that was loaded before and whose content is bad now gives its last valid content.
+- When the watched path of `WDataSourceFromCsv` is not an existing folder (it does not exist, it was moved away, it is a file, or it is itself a link, even one to a folder), `select()` rejects with `failed to select: the watched path is not an existing folder` instead of giving no rows or old ones. Watching starts by itself once the folder is there. An existing folder without files gives `[]`.
+- The watcher ignores some names (ending with `~`, or like `.name.swp`). A watched path of such a name would never have an event, so `WDataSourceFromCsv` throws `invalid fd: the folder name is ignored by the watcher` at the call.
+- The `converter` of `WDataSourceFromCsv` must return an array, or a promise of one. Otherwise the file counts as failed, with the error `invalid result of converter: must be an array`.
+- Fields beyond `heads` are kept as `_<index>` when any row of the file has a value there; a field that is blank in the whole file (a comma at the end of each row) is dropped. When such a field changes from blank in the whole file to having a value, or the other way round, all rows of that file are sent once. When the target of `by-orm` does not store such a field, every round reports `failed to save: some rows in the target are unchanged`: add its name to `heads`, or drop it in `converter`.
+- After `clear()` of `WDataSourceFromCsv`, every `select()` rejects with `failed to select: the source is cleared`, also one that is waiting. Call `select()` before `clear()` when the last data is needed. To stop a synchronizer that uses it as the source, clear the synchronizer first and the source next; a round that is running at that moment can still send one more `error` event.
+- Do not wait for `select()` of a `WDataSourceFromCsv` inside its own `converter`: loading waits for the converter and `select()` waits for the loading, so neither ends. This is not detected.
+
+```alias
+let ev = WDataSyncer('by-1to1', {
+    // ...funGetVfpsSrc, funProc, etc.
+    funRemove: async (v) => {
+        fs.rmSync(v.fpTar, { force: true }) // a file that does not exist also counts as removed
+    },
+})
+ev.on('error', (err) => {
+    console.log('error', err)
+})
+ev.on('warn', (m) => {
+    console.log('warn', m.msg, m.numSkip, m.timeRun)
+})
+```
+
+Limitations of `by-orm`:
+- A deletion that did not finish is remembered in memory only. When the process ends after the insertion and before the deletion, and the target therefore has more rows than the source, every later round is skipped (only `srLog.info` tells so): delete the extra rows by hand, or wait until the source has as many rows.
+- When `save` of the target merges fields and the source drops a field, the target keeps the old value and that row is saved again in every round.
+- When the process ends after the writes and before the events, the events of that round are not sent again; the data itself is correct.
 
 #### Example for WDataSourceFromCsv:
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-data-syncer/blob/master/g-sfcsv.mjs)]
@@ -262,9 +332,14 @@ let test = async () => {
         omTar = WOrm(opt)
     }
 
-    let ev = WDataSyncer(omSrc, omTar, {
+    let ev = WDataSyncer('by-orm', {
+        src: omSrc,
+        tar: omTar,
         key: 'id',
         timeInterval: 1000, //每秒同步
+    })
+    ev.on('error', (err) => {
+        console.log('WDataSyncer error', err)
     })
     ev.on('change', (msg) => {
         console.log('WDataSyncer change msg', msg)
@@ -280,10 +355,10 @@ let test = async () => {
     //delay, 延遲3s等WDataSourceFromCsv內fsWatchFolder讀檔觸發, 1s等timer觸發, 1s等誤差, 共5s
     await w.delay(5000)
 
-    //clear
+    //clear, 先停止同步器再停止來源, 次序相反時同步器會因來源已停止而報錯
+    ev.clear()
     omSrc.clear()
     // omTar.clear() //WOrm自動釋放不須clear
-    ev.clear()
 
     w.fsDeleteFolder(fdSrcCsv)
     w.fsDeleteFolder(fdSrcDb)
@@ -362,7 +437,7 @@ await test()
 ```
 
 ## 用法
-現行呼叫方式為 `WDataSyncer(mode, opt)`(上方 Example for WDataSyncer 仍為舊寫法,照寫會拋錯).下例為 `by-orm` 模式,收到第一次 `change-all` 後停止:
+呼叫方式為 `WDataSyncer(mode, opt)`.下例為 `by-orm` 模式,收到第一次 `change-all` 後停止:
 
 ```alias
 import WDataSyncer from 'w-data-syncer'
@@ -405,6 +480,146 @@ ev.on('error', (err) => {
 ## Breaking changes
 
 ### Unreleased
+Applies to the release after 1.0.121.
+
+- `opt` that is not a plain object (a class instance, `Object.create(settings)`, an array) (`by-1to1`, `by-nto1`)
+  - Before: its folder options and functions were read, while `timeInterval` and the wait flags already took their defaults.
+  - Now: every round fails with `invalid opt: must be a readable object`. The other modes are as before.
+  - What to do: pass a plain object, e.g. `{ ...settings }`.
+- `converter` and `onTrace` of `WDataSourceFromCsv`
+  - Before: also read from the prototype chain of `opt`.
+  - Now: only the own properties of `opt` are read.
+  - What to do: give them as own properties.
+- Empty source (`by-1to1`, `by-nto1`, `by-buffer`)
+  - Before: an empty list from `funGetVfpsSrc`, or kept download rounds without any file, deleted every file that had been synchronized.
+  - Now: the round fails and nothing is deleted (`invalid funGetVfpsSrc result: must have at least one file unless opt.allowEmptySource is true`, or `invalid download result: …` for `by-buffer`).
+  - What to do: set `allowEmptySource: true` when the source can really become empty. This is also needed when the source is emptied after a `by-nto1` round in which `funProc` failed, even if no file was ever added successfully.
+- `funGetVfpsSrc` returning something that is not an array (`by-1to1`, `by-nto1`)
+  - Before: `{}` was treated as an empty list; other values failed with a message of an internal function.
+  - Now: the round fails with `invalid funGetVfpsSrc result: must be an array`.
+  - What to do: always return an array, and throw when the list cannot be read.
+- Writes of `by-orm`
+  - Before: the results of `insert`, `save` and `del` were not checked; every row was listed in the events, and a rejection dropped the events of the steps that had already finished.
+  - Now: after a round that wrote something, the target is read once more. The events list only the rows that were written, the result has `bErr`, and the rest is reported through the `error` event (`failed to insert: some rows are not in the target`, `failed to save: some rows in the target are unchanged`, `failed to delete: some rows are still in the target`).
+  - What to do: `tar.select()` must be able to read what was just written; listen to `error` to learn about failures. A round with changes costs one more `tar.select()`.
+- Unfinished deletion of `by-orm`
+  - Before: when the target had more rows than the source because of it, every later round was skipped and the row stayed for ever.
+  - Now: it is deleted in the next round.
+  - What to do: nothing. If rounds are still skipped after the process was restarted, delete the extra rows by hand.
+- Some files failed (`by-1to1`, `by-nto1`)
+  - Before: the failed files were also listed in the events, and all files of the round were processed again in the next round.
+  - Now: only the files that succeeded are listed (`by-nto1`: none when `funProc` fails), and only the failed ones are processed again. The text of the log entry is `some files failed, retry them in the next round` (with `numFail`, the number of files that are marked to be processed again; this is every file when only the order of the files changed in a `by-nto1` round).
+  - What to do: events can be taken as done. The callbacks must still be repeatable. Use the new text when filtering the log.
+- Hash cache (`hash.json` under `fdFromStorageTempHash`, `by-1to1`, `by-nto1`)
+  - Before: written once, after all callbacks. When that write failed or the process ended before it, and the source then went back to its previous content, the changed file was never corrected; a file whose adding failed and whose source was then removed stayed in the target.
+  - Now: written before the first callback as well, with `undone:<previous md5>` or `undone-add:<md5>` as the `hash` of every changed file. A failed file keeps a mark until it is done; the mark is `failed-add:<md5>` when `funProc` of `by-1to1` failed to add it. When `funProc` of `by-nto1` fails, the file is not written a second time. When only the order of the files has changed, `by-nto1` marks every file as well, so that a round that failed or was interrupted is done again even if the former order is back by then; the round that does it again has a `modify` event with all files. When the first write fails, no callback is called. `funRemove` may be called for a file whose adding failed.
+  - What to do: nothing; the cache of earlier versions is read as it is. Code that reads `hash.json` must expect the marks, and `funRemove` must accept a file that does not exist.
+- State of `hash.json` cannot be read, e.g. it is in use or there is no permission (`by-1to1`, `by-nto1`, `by-buffer` with `useStorageHash`)
+  - Before: taken as a file that does not exist. `by-1to1` and `by-nto1` sent every file as added again and never passed on the files removed meanwhile; `by-buffer` wrote the file again from the current content, so an earlier change that had not been reported yet was not reported.
+  - Now: the round fails with `failed to read hash cache` or `failed to read storage hash`. `by-1to1` and `by-nto1` call no callback, `by-buffer` does not synchronize `fdFromStorage`, and the file is left as it is.
+  - What to do: nothing. The next round after the cause is gone goes on from the file.
+- Source file renamed only in the case of letters (`by-1to1`, `by-buffer`)
+  - Before: where the file system ignores the case of names, `by-1to1` copied the file and then deleted it from the target under the former name, and it was not copied again. `by-buffer` could put back the content of an earlier round while names of both cases were in the kept rounds.
+  - Now: `by-1to1` does not call `funRemove` when the file to delete is, in the file system, the target of another file of the source; the name is still listed in `remove`, unless processing the other file failed in the same round (both are then done in the next round). When the state of the file to delete cannot be read, `funRemove` is not called, the round has an `error` event (`failed to read the state of the target file`) and the removal is done in the next round. When the source had both names and one is removed, the other one is sent as `modify` once in the next round. `by-buffer` uses the content of the latest round.
+  - What to do: a file lost this way is not copied again by itself. Delete `hash.json` once to have all files processed again. When `funProc` writes to a name of its own instead of `<fdSelfStorage>/<name>`, let `funRemove` check that the file was not written for another name of the source.
+- `error` event
+  - Before: failures of `by-1to1` and `by-nto1` were not sent as events.
+  - Now: each failure is sent once, before the data events of the round, and the `done` trace has `ok: false`.
+  - What to do: add an `error` listener; adjust code that compares `ok`.
+- A trigger while the previous round is running
+  - Before: `srLog.info` recorded `locking...`.
+  - Now: the text is `previous round is still running, skip` (with `round`, `numSkip` and `timeRun`), and a `warn` event is sent.
+  - What to do: use the new text when filtering the log.
+- Two synchronizers sharing state folders in one process
+  - Before: both ran, and deleted files of each other.
+  - Now: when their folders are the same or contain one another (also through links), the later one fails every round with `state folders are in use by another syncer in this process` until the first one is stopped by `clear()`.
+  - What to do: give each synchronizer its own folders, and call `clear()` on the ones no longer used. `fdSelfStorage` may still be shared.
+- Overlapping working folders of one synchronizer (`by-1to1`, `by-buffer`)
+  - Before: accepted; for example the same folder as `fdFromStorage` and `fdFromStorageTempHists` lost the files it held while the round was reported as successful.
+  - Now: folders that are the same or contain one another (also through links) fail the round before any folder is created or cleaned, e.g. `invalid opt.fdSrcStorage, opt.fdFromStorageTempHash, opt.fdSelfStorage: must not be the same or contain one another` (the message lists all folder options of that mode). A folder whose real location cannot be read, such as a dangling link, is refused as well.
+  - What to do: use separate folders. `fdSrcStorage` counts as well.
+- Invalid folder options
+  - Before: a value that is not a non-empty string was ignored, and the default folder was used.
+  - Now: the round fails, e.g. `invalid opt.fdFromStorage: must be a non-empty string`, before any folder is created. A string of white space only (`must be a non-blank string`) and a path with such a segment (`must not contain a blank path segment`) are refused as well; before, a folder with a blank name was created.
+  - What to do: give a path without blank names, or do not give the option.
+- `fdSrcStorage` does not exist (`by-1to1`)
+  - Before: the message contained the path.
+  - Now: `invalid opt.fdSrcStorage: must be an existing directory`.
+  - What to do: adjust code that compares the message.
+- `srLog` that throws or rejects
+  - Before: the sync was interrupted, and in some cases never ran again.
+  - Now: ignored.
+  - What to do: nothing.
+- `msg` and `code` of the log entries
+  - Before: the original text; some entries had no `code`.
+  - Now: credentials are masked, and every entry of an error with a string `code` has it.
+  - What to do: nothing. The `error` event still carries the original error.
+- Log entry `proc-numKeep-fromStorageTempHists` (`by-buffer`)
+  - Before: `numAfter` was the number of evicted rounds.
+  - Now: `numAfter` is the number of rounds kept, and `numEvicted` is the number of evicted rounds.
+  - What to do: read `numEvicted` instead of `numAfter`.
+- Kept download round whose folder is not a folder or cannot be read (`by-buffer`)
+  - Before: the round was left out, and the files that only it had were removed from `fdFromStorage`.
+  - Now: the round fails with `failed to read history folder`, and `fdFromStorage` is left as it is. Beyond `numKeep`, deleting an entry that is not a folder is tried again in every round.
+  - What to do: put the folder back, or delete both it and its state file when the files of that round are no longer needed.
+- Fields of `WDataSourceFromCsv`
+  - Before: a name in `heads` that contains a comma shifted the values of the following fields; a row with fewer fields lacked those fields.
+  - Now: values are assigned in the order of `heads`, and a missing field is an empty string.
+  - What to do: if `heads` was adjusted because of the shift, change it back.
+- Fields beyond `heads` of `WDataSourceFromCsv`
+  - Before: decided by the first row. When its number of fields was not that of `heads`, the fields beyond `heads` were dropped in the whole file; only when it was the same, those of the other rows were kept as `_<index>`, blank or not.
+  - Now: decided by the whole file. A field that is blank in every row (a comma at the end of each row) is dropped; a field that has a value in any row is kept as `_<index>`, so rows can have such fields now that did not have them before. When such a field changes from blank in the whole file to having a value, or the other way round, all rows of that file are sent once.
+  - What to do: when the target of `by-orm` does not store a kept field, every round reports `failed to save: some rows in the target are unchanged`. Add its name to `heads`, or drop it in `converter`.
+- CSV file that starts with a BOM
+  - Before: the BOM became a part of the first field of the first row (usually the key).
+  - Now: one leading BOM is removed.
+  - What to do: nothing. If a target already has a row with such a key, the first sync after the upgrade deletes it and inserts the row with the correct key.
+- `select()` of `WDataSourceFromCsv`
+  - Before: gave the files loaded at that moment, usually none right after creation; a file that failed to load was left out. In both cases a sync could delete the missing rows from the target.
+  - Now: compares the files on the disk with the loaded ones at every call and gives the rows once every file agreed after the call; a row that is in the source during the whole call is not left out, with the three exceptions described above. It rejects with `failed to select: some csv files are not loaded` when a file has never been loaded, cannot be read or is being written for more than 30 seconds, when files keep disappearing, losing rows, or changing before their first loading in another way than by appending, or when a folder inside cannot be listed (no permission, a link whose target is gone). A file that was loaded before and whose content is bad now still gives its last valid content.
+  - What to do: call it directly; code that waits for the first load is no longer needed. Correct or remove a file that cannot be loaded, and remove links whose target is gone. Give a user function that wraps it a time limit of more than 30 seconds. Move a filter that keeps only the latest rows from `converter` to the result of `select()`.
+- `clear()` of `WDataSourceFromCsv`
+  - Before: `select()` still gave the data loaded by then.
+  - Now: every `select()` after it, or waiting at that time, rejects with `failed to select: the source is cleared`.
+  - What to do: call `select()` before `clear()` when the last data is needed.
+- `converter` of `WDataSourceFromCsv` that returns something other than an array
+  - Before: the value was sent in the event, and `select()` failed or gave wrong rows.
+  - Now: the file counts as failed (`invalid result of converter: must be an array`): no event is sent, and the last valid content is kept.
+  - What to do: return an array.
+- Watched path of `WDataSourceFromCsv` with a name the watcher ignores (ending with `~`, or like `.name.swp`)
+  - Before: accepted, but no file was ever loaded.
+  - Now: the call throws `invalid fd: the folder name is ignored by the watcher`.
+  - What to do: use another folder name.
+- CSV file that is being written
+  - Before: could be read halfway, so rows were missing until the next change, or for good when the end of the writing was not noticed.
+  - Now: read after its size and times have not changed for 2 seconds, and read again when it changes during the reading.
+  - What to do: write to a temporary file outside the watched folder, or one whose name ends with `~`, and rename it. New data appears about 2 seconds later when the file was just written.
+- CSV file that cannot be read
+  - Before: tried again only when the file changed.
+  - Now: tried again at intervals of at least 1 second, and by every `select()`. The same failure of a file is reported once instead of every time.
+  - What to do: nothing. Do not count the `error` events to learn whether a file is still unreadable; call `select()`.
+- Watched path of `WDataSourceFromCsv` that is not an existing folder
+  - Before: `select()` gave `[]`, or the last data when the folder was moved away later.
+  - Now: rejects with `failed to select: the watched path is not an existing folder` until the folder is there. This includes a path that is itself a link, which has never been watched.
+  - What to do: create the folder first, and give the real path instead of a link.
+- CSV file that is added again after it was loaded (e.g. the watched folder is moved away and back)
+  - Before: refused with an error, so changes made in the meantime were not noticed.
+  - Now: handled as a change of the file: only the differences are sent, and nothing is sent when the content is the same.
+  - What to do: nothing.
+- CSV file without rows that is changed and still has no rows
+  - Before: an `insert` event with an empty list was sent.
+  - Now: nothing is sent. The first load of such a file still sends that event.
+  - What to do: nothing.
+- Errors of `WDataSourceFromCsv`
+  - Before: written to the console only.
+  - Now: sent as an `error` event when there is an `error` listener.
+  - What to do: write them in the listener if the console output is needed.
+- CSV files with the same name in different subfolders
+  - Before: the later one was refused, and deleting it removed the rows of the first one.
+  - Now: they are independent.
+  - What to do: nothing.
+
+### 1.0.48 to 1.0.121
 - `mode='by-orm'`: `tar.select()` must now return an array (an empty array when the target has no data yet). Previously any other return value (`undefined`, `null`, an object, a string, a number) was silently treated as an empty array, so every source row was inserted into the target on that round. Now such a round records an error event (`event: 'syncByOrm-selectTar'`, to `srLog.error`), throws an `Error` whose message is the fixed text `invalid tar.select result: must be an array` (the returned value is not included), and writes nothing to the target; `WDataSyncer` reports it through the `error` event and the `fail` trace, and the following rounds continue. This is separate from the existing skip when the source has no data (`src.select()` not returning a non-empty array), which still returns `null` without an error. Impact: a `tar.select` that returned a non-array value and relied on the full insert must now return `[]`.
 - `mode='by-1to1'` and `mode='by-nto1'`: the content of the hash cache file (`hash.json` under `fdFromStorageTempHash`) must now be an array. Previously a cache file holding valid JSON that is not an array (`null`, a number, a string, an object, a boolean) was not rejected: it was compared as if empty, so all files were sent again (and, with wsemi versions whose `ltdtDiffByKey` returns an empty result for a non-array argument, nothing was sent at all while the cache file was overwritten with the new hashes). Now it is handled like a cache file that cannot be parsed: the round records an error event (`event: 'proc'`, to `srLog.error`, with the fixed message `invalid hash cache content: must be an array`; the content is not included), returns `bErr: true` without calling `funProc` / `funRemove` / `funPreEnd`, and leaves the cache file as it was. Impact: a damaged or hand-edited cache file now stops every round until it is corrected or deleted (a missing file, or an empty array `[]`, still means no history).
 - `mode='by-buffer'`: the clean-up of the download-history folders (under `fdFromStorageTempHists`) and completion-state files (under `fdFromStorageTempHistStates`) now pairs them by name instead of by count. Previously only the two counts were compared: when the counts were equal but the names differed (for example a folder left by a failed round together with a state file whose folder was gone), nothing was cleaned and the files of the unfinished folder were copied into `fdFromStorage`; when the counts differed, only one side was cleaned, and `numKeep` was applied to the uncleaned folder count, so complete rounds could be evicted early. Now, in every round, a history folder without a state file (download not finished) and a state file without a folder are both removed, and `numKeep` counts only complete rounds (a folder that has its state file). Impact: files that exist only in an unfinished history folder are no longer copied into `fdFromStorage`, and complete rounds are no longer evicted early because of unfinished folders.

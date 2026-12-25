@@ -51,7 +51,7 @@ describe('sync-nonarray', function() {
             let tar = {
                 select: async () => {
                     calls.selectTar++
-                    return tarSelect
+                    return inserted.length > 0 ? [...tarSelect, ...inserted] : tarSelect //目標須反映寫入: 寫入後重讀確認
                 },
                 insert: async (items) => {
                     calls.insert++
@@ -116,7 +116,7 @@ describe('sync-nonarray', function() {
             assert.strict.deepStrictEqual(r.b, true)
             assert.strict.deepStrictEqual(map(r.insert, 'id'), ['a', 'b'])
             assert.strict.deepStrictEqual(map(inserted, 'id'), ['a', 'b'])
-            assert.strict.deepStrictEqual(calls, { selectSrc: 1, selectTar: 1, insert: 1, save: 0, del: 0 })
+            assert.strict.deepStrictEqual(calls, { selectSrc: 1, selectTar: 2, insert: 1, save: 0, del: 0 }) //第2次為寫入後之重讀確認(R-ORM-CONFIRM-01)
             assert.strict.deepStrictEqual(logs.error, [])
         })
 
@@ -218,7 +218,8 @@ describe('sync-nonarray', function() {
                 let rr = await syncBy1To1(opt)
 
                 //[R]快取內容非陣列時與解析失敗同處置: 中止本輪, 回傳 b=false, bErr=true, 無差異清單
-                assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+                assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
+                assert.strict.deepStrictEqual(map(rr.errs, 'message'), [msgCache])
 
                 //[R]記錄一筆錯誤事件, 訊息固定(寫明為快取內容格式錯誤), 不帶內容值
                 assert.strict.deepStrictEqual(logs.error, [{ event: 'proc', msg: msgCache }])
@@ -240,7 +241,8 @@ describe('sync-nonarray', function() {
             let rr = await syncBy1To1(opt)
 
             //[R]解析失敗之處置為本規則之對照: 結果形狀與非陣列相同(訊息為固定訊息'failed to read hash cache', 於sync-cache-file測試比對文字)
-            assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+            assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
+            assert.strict.deepStrictEqual(map(rr.errs, 'message'), ['failed to read hash cache'])
             assert.strict.deepStrictEqual(map(logs.error, 'event'), ['proc'])
             assert.strict.deepStrictEqual(calls, { funProc: 0, funRemove: 0, funPreEnd: 0 })
             assert.strict.deepStrictEqual(snapshot(fds.fdTar), '')
@@ -297,7 +299,8 @@ describe('sync-nonarray', function() {
                 let rr = await syncByNTo1(opt)
 
                 //[R]快取內容非陣列時與解析失敗同處置: 中止本輪, 回傳 b=false, bErr=true, 無差異清單
-                assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+                assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
+                assert.strict.deepStrictEqual(map(rr.errs, 'message'), [msgCache])
 
                 //[R]記錄一筆錯誤事件, 訊息固定(寫明為快取內容格式錯誤), 不帶內容值
                 assert.strict.deepStrictEqual(logs.error, [{ event: 'proc', msg: msgCache }])
@@ -316,7 +319,8 @@ describe('sync-nonarray', function() {
             let rr = await syncByNTo1(opt)
 
             //[R]解析失敗之處置為本規則之對照: 結果形狀與非陣列相同
-            assert.strict.deepStrictEqual(rr, { b: false, bErr: true })
+            assert.strict.deepStrictEqual(rr, { b: false, bErr: true, errs: rr.errs })
+            assert.strict.deepStrictEqual(map(rr.errs, 'message'), ['failed to read hash cache'])
             assert.strict.deepStrictEqual(map(logs.error, 'event'), ['proc'])
             assert.strict.deepStrictEqual(calls, { funProc: 0 })
             assert.strict.deepStrictEqual(readHash(fds.fdHash), '{not json')
@@ -352,8 +356,9 @@ describe('sync-nonarray', function() {
             }
             let tar = {
                 select: async () => st.tarSelect,
-                insert: async () => {
+                insert: async (rows) => {
                     calls.insert++
+                    st.tarSelect = rows //目標須反映寫入: 寫入後重讀確認
                 },
                 save: async () => {},
                 del: async () => {},
@@ -409,8 +414,8 @@ describe('sync-nonarray', function() {
             try {
                 let eDone = await tr.next((e) => e.type === 'done', 'done')
 
-                //[R]經WDataSyncer: 該輪完成且bErr為true(輪內捕捉錯誤), 目標端零寫入
-                assert.strict.deepStrictEqual(eDone, { type: 'done', round: 1, ok: true, b: false, bErr: true })
+                //[R]經WDataSyncer: 該輪ok為false且bErr為true(輪內捕捉錯誤), 目標端零寫入
+                assert.strict.deepStrictEqual(eDone, { type: 'done', round: 1, ok: false, b: false, bErr: true })
                 assert.strict.deepStrictEqual(calls.funProc, 0)
                 assert.strict.deepStrictEqual(snapshot(fds.fdTar), '')
                 assert.strict.deepStrictEqual(readHash(fds.fdHash), 'null')

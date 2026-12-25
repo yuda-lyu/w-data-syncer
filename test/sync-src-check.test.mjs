@@ -16,7 +16,7 @@ describe('sync-src-check', function() {
         mock.timers.reset()
     })
 
-    //mkOrm, 回傳來源與目標之替身及各函數之呼叫紀錄
+    //mkOrm, 回傳來源與目標之替身及各函數之呼叫紀錄; insert反映於其後之select
     let mkOrm = (ltdtSrc, ltdtTar = []) => {
         let calls = { selectTar: 0, insert: 0, save: 0, del: 0 }
         let logs = { info: [], error: [] }
@@ -28,8 +28,9 @@ describe('sync-src-check', function() {
                 calls.selectTar++
                 return ltdtTar
             },
-            insert: async () => {
+            insert: async (rows) => {
                 calls.insert++
+                ltdtTar = [...ltdtTar, ...rows]
             },
             save: async () => {
                 calls.save++

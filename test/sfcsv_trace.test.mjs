@@ -4,13 +4,13 @@ import path from 'path'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import WDataSourceFromCsv from '../src/WDataSourceFromCsv.mjs'
-import { createRecorder, createGate } from './tools/syncerTraceKit.mjs'
+import { createRecorder, createGate, guard } from './tools/syncerTraceKit.mjs'
 
 
-//WDataSourceFromCsv之觀察回調(opt.onTrace): 原樣轉交給監看資料夾之wsemi fsWatchFolder
+//WDataSourceFromCsv之觀察回調(opt.onTrace): 先由套件自身得知初次掃描是否完成, 再原樣轉送
 //  P1 以事件同步: 同步點為watcher之ready與被測物自身之change事件, 不以等待毫秒同步
 //  P3 預設不變: 未傳onTrace時之對外行為與傳了時相同
-//  P4 回調不得影響被測函數: 拋錯、回傳rejection、非函數皆不影響偵測結果
+//  P4 回調不得影響被測函數: 拋錯、回傳rejection、非函數皆不影響偵測結果與select()之等待
 describe('sfcsv_trace', function() {
 
     let fdTmp = './test/_tmp/sfcsv_trace'
@@ -60,7 +60,7 @@ describe('sfcsv_trace', function() {
     })
 
     //P3/P4: 同一情境下, 未傳onTrace、傳了紀錄器、拋錯、回傳rejection、非函數, 偵測結果皆相同
-    //  情境為資料夾內已有一個csv檔, 建立來源後等其發送insert; 各變體並行以縮短耗時
+    //  情境為資料夾內已有一個csv檔, 建立來源後立即呼叫select()並等其發送insert; 各變體並行以縮短耗時
     let msgExpected = '{"type":"insert","ltdt":[{"time":"2020-01-01T00:00:00","value":" 1"}],"ltdtFmt":[{"time":"2020-01-01T00:00:00","value":" 1"}]}'
 
     let runScenario = async (name, optExtra) => {
@@ -74,9 +74,10 @@ describe('sfcsv_trace', function() {
             outs.push(JSON.stringify(msg))
             gate.hit()
         })
+        let rows = await guard(om.select(), `${name} select`)
         await gate.until(1, `${name} source change`)
         om.clear()
-        return outs
+        return { outs, rows }
     }
 
     it(`should detect the same when onTrace is not given, a recorder, throws, returns a rejection or is not a function`, async function() {
@@ -89,6 +90,10 @@ describe('sfcsv_trace', function() {
             let tr = createRecorder()
             let nThrow = 0
             let nReject = 0
+            let receivers = new Set()
+            let fnThis = function() {
+                receivers.add(this)
+            }
             let fnThrow = () => {
                 nThrow++
                 throw new Error('trace throws')
@@ -106,13 +111,16 @@ describe('sfcsv_trace', function() {
                 runScenario('num', { onTrace: 123 }),
                 runScenario('obj', { onTrace: {} }),
                 runScenario('null', { onTrace: null }),
+                runScenario('this', { onTrace: fnThis }),
             ])
             await new Promise((resolve) => setImmediate(resolve))
             await new Promise((resolve) => setImmediate(resolve))
 
-            rs.forEach((outs) => {
+            rs.forEach(({ outs, rows }) => {
                 assert.strict.deepStrictEqual(outs, [msgExpected])
+                assert.strict.deepStrictEqual(rows, JSON.parse(msgExpected).ltdtFmt)
             })
+            assert.strict.deepStrictEqual([...receivers], [undefined])
             assert.strict.deepStrictEqual(tr.events.some((e) => e.type === 'ready'), true)
             assert.strict.deepStrictEqual(nThrow > 0, true)
             assert.strict.deepStrictEqual(nReject > 0, true)

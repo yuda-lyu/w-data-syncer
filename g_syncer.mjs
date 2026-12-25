@@ -78,9 +78,14 @@ let test = async () => {
         omTar = WOrm(opt)
     }
 
-    let ev = WDataSyncer(omSrc, omTar, {
+    let ev = WDataSyncer('by-orm', {
+        src: omSrc,
+        tar: omTar,
         key: 'id',
         timeInterval: 1000, //每秒同步
+    })
+    ev.on('error', (err) => {
+        console.log('WDataSyncer error', err)
     })
     ev.on('change', (msg) => {
         console.log('WDataSyncer change msg', msg)
@@ -96,10 +101,10 @@ let test = async () => {
     //delay, 延遲3s等WDataSourceFromCsv內fsWatchFolder讀檔觸發, 1s等timer觸發, 1s等誤差, 共5s
     await w.delay(5000)
 
-    //clear
+    //clear, 先停止同步器再停止來源, 次序相反時同步器會因來源已停止而報錯
+    ev.clear()
     omSrc.clear()
     // omTar.clear() //WOrm自動釋放不須clear
-    ev.clear()
 
     w.fsDeleteFolder(fdSrcCsv)
     w.fsDeleteFolder(fdSrcDb)

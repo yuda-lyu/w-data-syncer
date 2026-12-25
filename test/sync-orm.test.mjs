@@ -68,19 +68,19 @@ describe('sync-orm', function() {
             'sync empty src': 'null'
         },
         {
-            'sync insert': '{"b":true,"del":[],"insert":[{"id":"a","value":1},{"id":"b","value":2}],"same":[],"save":[]}',
+            'sync insert': '{"b":true,"bErr":false,"del":[],"insert":[{"id":"a","value":1},{"id":"b","value":2}],"same":[],"save":[]}',
             'tar': '[{"id":"a","value":1},{"id":"b","value":2}]'
         },
         {
-            'sync no change': '{"b":false,"del":[],"insert":[],"same":[{"id":"a","value":1},{"id":"b","value":2}],"save":[]}',
+            'sync no change': '{"b":false,"bErr":false,"del":[],"insert":[],"same":[{"id":"a","value":1},{"id":"b","value":2}],"save":[]}',
             'tar': '[{"id":"a","value":1},{"id":"b","value":2}]'
         },
         {
-            'sync save': '{"b":true,"del":[],"insert":[],"same":[{"id":"b","value":2}],"save":[{"id":"a","value":1.5}]}',
+            'sync save': '{"b":true,"bErr":false,"del":[],"insert":[],"same":[{"id":"b","value":2}],"save":[{"id":"a","value":1.5}]}',
             'tar': '[{"id":"a","value":1.5},{"id":"b","value":2}]'
         },
         {
-            'sync replace': '{"b":true,"del":[{"id":"b","value":2}],"insert":[{"id":"c","value":3}],"same":[{"id":"a","value":1.5}],"save":[]}',
+            'sync replace': '{"b":true,"bErr":false,"del":[{"id":"b","value":2}],"insert":[{"id":"c","value":3}],"same":[{"id":"a","value":1.5}],"save":[]}',
             'tar': '[{"id":"a","value":1.5},{"id":"c","value":3}]'
         },
         {

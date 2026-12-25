@@ -111,6 +111,11 @@ describe('sync-userfun', function() {
         return { fdSrc, fdTar, fdHash, lg, calls, run, wrap, plain, fpHash: `${fdHash}/hash.json` }
     }
 
+    //marks, 快取內未完成之檔與其標記(完成者之hash無冒號)
+    let marks = (c) => {
+        return map(filter(JSON.parse(fs.readFileSync(c.fpHash, 'utf8')), (v) => v.hash.includes(':')), (v) => [v.id, v.hash.split(':')[0]])
+    }
+
     let evProc = (event, fn, fdSrc, fdTar, msg) => {
         return { event, fnSrc: fn, fpSrc: `${fdSrc}/${fn}`, fnTar: fn, fpTar: `${fdTar}/${fn}`, msg }
     }
@@ -141,7 +146,7 @@ describe('sync-userfun', function() {
                 })
             }
             else {
-                it(`should handle ${k.name} as the error of funProc: record the error per file, continue with the other file, set bErr and not update the hash cache`, async function() {
+                it(`should handle ${k.name} as the error of funProc: record the error per file, continue with the other file, set bErr and mark the files as undone in the hash cache`, async function() {
                     let c = mk1('add-fail', 'by-1to1')
                     let rr = await c.run({ funProc: c.wrap('proc', k.make()) })
                     assert.strict.deepStrictEqual(c.calls, ['proc:a.txt', 'proc:b.txt'])
@@ -149,8 +154,8 @@ describe('sync-userfun', function() {
                         evProc('proc-add-call-funProc', 'a.txt', c.fdSrc, c.fdTar, 'boom'),
                         evProc('proc-add-call-funProc', 'b.txt', c.fdSrc, c.fdTar, 'boom'),
                     ])
-                    assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
-                    assert.strict.deepStrictEqual(fs.existsSync(c.fpHash), false)
+                    assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.add, rr.errs], [false, true, [], [boom, boom]]) //失敗者不列為已處理
+                    assert.strict.deepStrictEqual(marks(c), [['a.txt', 'failed-add'], ['b.txt', 'failed-add']]) //新增之回呼確實以失敗結束
 
                     //下一輪回呼正常, 兩檔重送
                     c.calls.length = 0
@@ -158,7 +163,7 @@ describe('sync-userfun', function() {
                     let rr2 = await c.run({ funProc: c.wrap('proc', c.plain) })
                     assert.strict.deepStrictEqual(c.calls, ['proc:a.txt', 'proc:b.txt'])
                     assert.strict.deepStrictEqual([rr2.b, rr2.bErr, c.lg.errors], [true, false, []])
-                    assert.strict.deepStrictEqual(fs.existsSync(c.fpHash), true)
+                    assert.strict.deepStrictEqual(marks(c), [])
                 })
             }
         }
@@ -195,7 +200,7 @@ describe('sync-userfun', function() {
                     let rr = await c.run({ funProc: c.wrap('proc', k.make()) })
                     assert.strict.deepStrictEqual(c.calls, ['proc:a.txt'])
                     assert.strict.deepStrictEqual(c.lg.errors, [evProc('proc-modify-call-funProc', 'a.txt', c.fdSrc, c.fdTar, 'boom')])
-                    assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
+                    assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.modify, rr.errs], [false, true, [], [boom]])
                     c.calls.length = 0
                     let rr2 = await c.run({ funProc: c.wrap('proc', c.plain) })
                     assert.strict.deepStrictEqual(c.calls, ['proc:a.txt'])
@@ -237,7 +242,7 @@ describe('sync-userfun', function() {
                     let rr = await c.run({ funProc: c.plain, funRemove: c.wrap('remove', k.make()) })
                     assert.strict.deepStrictEqual(c.calls, ['remove:b.txt'])
                     assert.strict.deepStrictEqual(c.lg.errors, [{ event: 'proc-remove-call-funRemove', fnSrc: '', fpSrc: '', fnTar: 'b.txt', fpTar: `${c.fdTar}/b.txt`, msg: 'boom' }])
-                    assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
+                    assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.remove, rr.errs], [false, true, [], [boom]])
                     c.calls.length = 0
                     let rr2 = await c.run({ funProc: c.plain, funRemove: c.wrap('remove', c.plain) })
                     assert.strict.deepStrictEqual(c.calls, ['remove:b.txt'])
@@ -318,8 +323,8 @@ describe('sync-userfun', function() {
                     let c = mk1('n-fail', 'by-nto1')
                     let rr = await c.run({ funProc: k.make() })
                     assert.strict.deepStrictEqual(c.lg.errors, [{ event: 'proc-modify-call-funProc', msg: 'boom' }])
-                    assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
-                    assert.strict.deepStrictEqual(fs.existsSync(c.fpHash), false)
+                    assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.add, rr.modify, rr.remove, rr.errs], [false, true, [], [], [], [boom]])
+                    assert.strict.deepStrictEqual(marks(c), [['a.txt', 'undone-add'], ['b.txt', 'undone-add']]) //整批處理者失敗時分不出哪些已寫出
                     let got = []
                     let rr2 = await c.run({
                         funProc: async (r) => {
@@ -342,8 +347,8 @@ describe('sync-userfun', function() {
             let c = mk1('nofn-proc', 'by-1to1')
             let rr = await c.run({})
             assert.strict.deepStrictEqual(c.lg.errors, [{ event: 'proc', msg: 'funProc is not a function' }])
-            assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
-            assert.strict.deepStrictEqual(fs.existsSync(c.fpHash), false)
+            assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.add, map(rr.errs, 'message')], [false, true, [], ['funProc is not a function']])
+            assert.strict.deepStrictEqual(marks(c), [['a.txt', 'undone-add'], ['b.txt', 'undone-add']])
         })
 
         it(`by-1to1: should record 'funRemove is not a function' under the event proc and set bErr when funRemove is not given and a file is removed`, async function() {
@@ -352,14 +357,14 @@ describe('sync-userfun', function() {
             fs.rmSync(`${c.fdSrc}/b.txt`)
             let rr = await c.run({ funProc: c.plain })
             assert.strict.deepStrictEqual(c.lg.errors, [{ event: 'proc', msg: 'funRemove is not a function' }])
-            assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
+            assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.remove, map(rr.errs, 'message')], [false, true, [], ['funRemove is not a function']])
         })
 
         it(`by-nto1: should record 'funProc is not a function' under the event proc and set bErr when funProc is not given`, async function() {
             let c = mk1('nofn-n', 'by-nto1')
             let rr = await c.run({})
             assert.strict.deepStrictEqual(c.lg.errors, [{ event: 'proc', msg: 'funProc is not a function' }])
-            assert.strict.deepStrictEqual([rr.b, rr.bErr], [true, true])
+            assert.strict.deepStrictEqual([rr.b, rr.bErr, rr.add, map(rr.errs, 'message')], [false, true, [], ['funProc is not a function']])
         })
 
     })
@@ -492,49 +497,65 @@ describe('sync-userfun', function() {
         let rowsSrc = [{ time: '1', v: 1 }, { time: '2', v: 2 }]
         let rowsTar = [{ time: '1', v: 0 }, { time: '9', v: 9 }]
 
+        //mkStore, 反映寫入之目標資料: 寫入後會重讀目標確認各列是否已落地
+        let mkStore = () => {
+            let store = { rows: rowsTar }
+            store.insert = (x) => {
+                store.rows = store.rows.concat(x)
+            }
+            store.save = (x) => {
+                store.rows = store.rows.map((v) => x.find((t) => t.time === v.time) || v)
+            }
+            store.del = (x) => {
+                store.rows = store.rows.filter((v) => !x.some((t) => t.time === v.time))
+            }
+            return store
+        }
+
         let mkOrm = (over = {}) => {
             let calls = []
+            let store = mkStore()
             let src = { select: async () => rowsSrc, ...over.src }
             let tar = {
-                select: async () => rowsTar,
-                insert: async () => {
+                select: async () => store.rows,
+                insert: async (x) => {
                     calls.push('insert')
+                    store.insert(x)
                 },
-                save: async () => {
+                save: async (x) => {
                     calls.push('save')
+                    store.save(x)
                 },
-                del: async () => {
+                del: async (x) => {
                     calls.push('del')
+                    store.del(x)
                 },
                 ...over.tar,
             }
-            return { src, tar, calls }
+            return { src, tar, calls, store }
         }
 
         for (let k of kinds) {
             if (k.ok) {
                 it(`should use the rows returned by src.select and tar.select, and accept the return of insert, save and del, when they are ${k.name}`, async function() {
                     let calls = []
+                    let store = mkStore()
+                    let write = (name) => (x) => {
+                        calls.push([name, x])
+                        store[name](x)
+                        return k.make(undefined)()
+                    }
                     let m = mkOrm({
                         src: { select: k.make(rowsSrc) },
                         tar: {
-                            select: k.make(rowsTar),
-                            insert: (x) => {
-                                calls.push(['insert', x])
-                                return k.make(undefined)()
-                            },
-                            save: (x) => {
-                                calls.push(['save', x])
-                                return k.make(undefined)()
-                            },
-                            del: (x) => {
-                                calls.push(['del', x])
-                                return k.make(undefined)()
-                            },
+                            select: () => k.make(store.rows)(),
+                            insert: write('insert'),
+                            save: write('save'),
+                            del: write('del'),
                         },
                     })
                     let r = await syncByOrm(m.src, m.tar, {})
-                    assert.strict.deepStrictEqual(r.b, true)
+                    assert.strict.deepStrictEqual([r.b, r.bErr], [true, false])
                     assert.strict.deepStrictEqual(calls, [['insert', [{ time: '2', v: 2 }]], ['save', [{ time: '1', v: 1 }]], ['del', [{ time: '9', v: 9 }]]])
                 })
             }
@@ -542,13 +563,21 @@ describe('sync-userfun', function() {
                 for (let [site, over] of [
                     ['src.select', { src: { select: k.make() } }],
                     ['tar.select', { tar: { select: k.make() } }],
-                    ['tar.insert', { tar: { insert: k.make() } }],
-                    ['tar.save', { tar: { save: k.make() } }],
-                    ['tar.del', { tar: { del: k.make() } }],
                 ]) {
                     it(`should reject with the error when ${site} is ${k.name}`, async function() {
                         let m = mkOrm(over)
                         await assert.rejects(syncByOrm(m.src, m.tar, {}), (err) => err === boom)
+                    })
+                }
+
+                //寫入函數失敗: 不拒絕, 錯誤恰一則列於errs, 其前之步驟已落地而列入回傳, 其後之步驟不執行
+                for (let [site, before] of [['insert', []], ['save', ['insert']], ['del', ['insert', 'save']]]) {
+                    it(`should return bErr true with the error once and skip the later steps when tar.${site} is ${k.name}`, async function() {
+                        let m = mkOrm({ tar: { [site]: k.make() } })
+                        let r = await syncByOrm(m.src, m.tar, {})
+                        assert.strict.deepStrictEqual([r.b, r.bErr, r.errs], [before.length > 0, true, [boom]])
+                        assert.strict.deepStrictEqual(m.calls, before)
+                        assert.strict.deepStrictEqual([map(r.insert, 'time'), map(r.save, 'time'), r.del], [before.includes('insert') ? ['2'] : [], before.includes('save') ? ['1'] : [], []])
                     })
                 }
             }

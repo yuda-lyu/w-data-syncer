@@ -558,7 +558,7 @@ describe('syncer_listener', function() {
     //-------------------------------------------------------------------------
     //通報管道自身拋錯
 
-    it(`should keep the round going when srLog.error itself throws while reporting a listener error, and write a fixed label`, async function() {
+    it(`should keep the round going when srLog.error itself throws while reporting a listener error, and still report it by the error event and the trace`, async function() {
         let u = catchUnhandled()
         let realError = console.error
         let outs = []
@@ -575,6 +575,8 @@ describe('syncer_listener', function() {
             }
             r = mkRun({ waitEmitInsert: true, srLog })
             let got = []
+            let errs = []
+            r.ev.on('error', (err) => errs.push(err.message))
             r.ev.on('insert', () => {
                 throw new Error('boom-insert')
             })
@@ -592,11 +594,13 @@ describe('syncer_listener', function() {
             assert.strict.deepStrictEqual(got, ['change', 'change-all'])
             assert.strict.deepStrictEqual(e1, { type: 'done', round: 1, ok: false, b: true, bErr: false })
             assert.strict.deepStrictEqual(u.got, [])
-            //spec: 通報本身拋錯時經診斷出口呈現(固定詞彙label)
-            assert.strict.deepStrictEqual(outs.map((a) => a[0]), [
-                '[wsemi w-data-syncer] listener threw, and reporting it also threw',
-                '[wsemi w-data-syncer] listener threw, and reporting it also threw',
+            //spec: 日誌函數拋錯不影響其他通報: 每個錯誤之error事件與trace之fail照發, 亦不落到診斷出口
+            assert.strict.deepStrictEqual(errs, ['boom-insert', 'boom-change'])
+            assert.strict.deepStrictEqual(r.tr.events.filter((e) => e.type === 'fail'), [
+                { type: 'fail', round: 1, msg: 'boom-insert' },
+                { type: 'fail', round: 1, msg: 'boom-change' },
             ])
+            assert.strict.deepStrictEqual(outs, [])
         }
         finally {
             console.error = realError
