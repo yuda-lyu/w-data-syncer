@@ -141,14 +141,24 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>檔案CSV來源數據供給器</p>
-<p>事件監聽器出錯：change 事件之監聽器逐一呼叫(wsemi evEmit)，某監聽器同步拋錯或其回傳之原生 Promise 被 reject 時，其餘監聽器照呼叫、同次改檔之其後事件照發；每個出錯各以該次作業之 console.log('readInsert catch'、'readSave catch' 或 'remove catch', err) 呈現。</p>
-<p>資料列處理：解析CSV後先剔除空列(無欄位，或全部欄位皆為空白字串，如空行、只有逗號之行、只有空白之行；只要有任一欄位非空白即保留)，其餘列不動。記憶體只存可比對之資料：首次載入(及舊側無資料之存檔)時，新資料須先通過與 wsemi ltdtDiffByKey 相同之檢測(各列須為物件且有key欄位，key值須為非空字串或有限數字，同一檔內key不得重複)，不符則不寫入記憶體、不送出insert(壞資料不進記憶體，亦不送到下游)，錯誤以console.log記錄，檔案修正後之下一次變更視同首次載入，以insert送出全部。檔案內容變更時以key對記憶體內該檔之舊資料比對(同上檢測，不符即拋錯)，比對與轉換(converter)皆成功後才更新記憶體並送出change事件；任一步拋錯時記憶體維持舊資料(錯誤以console.log記錄，不送出change事件)，檔案修正後之下一次變更會對舊資料比對，不遺失。</p></li></ul></dd>
+<p>事件監聽器出錯：change 事件之監聽器逐一呼叫(wsemi evEmit)，某監聽器同步拋錯或其回傳之原生 Promise 被 reject 時，其餘監聽器照呼叫、同次改檔之其後事件照發；每個出錯各依下述〈錯誤〉呈現。</p>
+<p>錯誤：載入、檢測、比對、轉換與 change 監聽器之錯誤，有 error 監聽器者發 error 事件，引數為 (err, { op, fn })，err 為原錯誤，op 為 'readInsert'、'readSave' 或 'remove'，fn 為該檔相對於監看資料夾之路徑；沒有 error 監聽器者以 console.log('<op> catch', err) 輸出，其中之憑證經遮罩。同一檔因同一原因再次載入失敗者不重複通報：讀取失敗(占用、無權等)者至原因改變或成功後再失敗才再通報，檢測、比對與轉換失敗者於檔案再有異動時亦再通報。監看器自身之錯誤不在此列。</p>
+<p>讀取失敗之重試：因占用、無權等而讀取失敗之檔，監看期間以至少 1 秒之間隔自行重試，成功後照常送出 change 事件，不需呼叫 select()；檢測、比對與轉換失敗者不自行重試，於檔案異動或下一次 select() 時再試。</p>
+<p>檔案與欄位：檔首之 BOM(U+FEFF)去除一個。各欄依 heads 之順序對應，與欄名之內容無關(可含逗號、點等)；該列缺少之欄為空字串；超出 heads 之欄，整份檔案內皆為空字串或只有空白者(列尾之逗號)不輸出，任一列有值者以 '_&lt;序號&gt;' 為名保留。以本供給器為 by-orm 之來源而目標端不儲存該欄者，每輪皆會被視為有差異而以 'some rows in the target are unchanged' 報錯，須將欄名補進 heads 或以 converter 去除該欄。不同子資料夾之同名檔各自獨立。</p>
+<p>監看範圍：監看資料夾內(含下層)之全部檔案，不分副檔名，皆視為 CSV；其內之連結跟進(連結成環者不重複走入)；檔名以 '~' 結尾者與編輯器之暫存檔(如 .swp)固定略過。</p>
+<p>寫入中之檔：檔案之修改、變更、建立三個時刻之最大者距今不足 2 秒(或在未來)者，須再觀察到大小與各時刻連續 2 秒不變才讀，較舊者立即讀；讀取前後狀態不同者重讀。寫入停頓超過 2 秒者無法分辨，會讀得未完成之內容，故產出端請先寫暫存檔再改名：暫存檔須置於監看資料夾之外(同一磁碟)，或以 '~' 結尾命名。</p>
+<p>select：回傳全部檔案之資料列，建立後直接呼叫 select() 即可。呼叫期間一直在來源內之資料列必在結果內，期間換到另一個檔者亦然，不能保證時拒絕(見〈select 之拒絕〉)，例外只有〈select 之限制〉所列三項。先等監看之初次掃描完成，至多 5 秒，再核對磁碟：列舉監看範圍內之全部檔案，逐檔確認記憶體內者與磁碟相同(大小與三個時刻同載入當時)，磁碟有而記憶體沒有者與狀態不同者排入載入或重讀，磁碟已無者移除(事件皆照常送出)，每一檔皆於呼叫之後確認過即回傳；故不取決於監看是否收到事件。核對期間有檔案消失、重讀後少了原有之資料列(以主鍵判定，經 converter 濾掉或改寫主鍵者亦是)，或從未載入之檔於首次載入之前又有異動而不能證明只有附加者(列舉當時之內容仍完整留在檔首即為只有附加；當時結尾尚不完整之字元、已配置而尚未填入之空間不計)，資料列可能已移到先前確認過之檔，故重新列舉全部檔案並全部重新確認，至多 5 次。確認之後才有之異動與其後才出現之檔不等待，故多個檔案輪流附加、不斷有新檔寫入時不會使呼叫一直不回傳；仍會等列舉到而剛寫過之檔各有 2 秒不變。寫入期間讀不到之新檔(以複製放入者通常如此)無從證明只有附加，仍計為重新確認：連續放入者請先寫暫存檔再改名(見〈寫入中之檔〉)。結果不是所有檔案同一瞬間之內容。剛寫過而從未載入之檔於列舉時因此多讀一次，列舉期間又有異動者於列舉結束時再讀一次；其內容由同時進行之各次呼叫共用，於該檔載入或最後一個持有之呼叫結束時釋放。以本供給器為來源之 WDataSyncer 之 by-orm 於等待期間照常每次觸發發出 warn 事件，不報錯。曾載入成功而後來內容改壞(檢測、比對或轉換失敗)之檔不拒絕，回傳其上一份有效內容。不同檔案間之主鍵重複不在此檢查，由 WDataSyncer 之 by-orm 於比對時報錯。</p>
+<p>select 之拒絕：不以部分檔案之資料列代替，否則下游會把缺少之資料列當成已移除而刪除；原因排除後之呼叫即恢復。①以 'failed to select: some csv files are not loaded' 拒絕：有檔案存在而尚無可用資料(檢測或轉換失敗，且先前未曾載入成功)；有檔案因占用、無權等而讀不到現況；監看範圍內任一層列舉或取狀態失敗(無權之子資料夾、目標不存在之連結等；有系統錯誤碼者設於 code)，此時不移除任何檔；某一檔案持續寫入，單次呼叫已等待其 30 秒(逐檔計算，自呼叫起算，其他檔案之載入與 converter 之時間不計)；重新確認 5 次後仍不斷有檔案消失、減少資料列，或於首次載入之前又有附加以外之異動。②以 'failed to select: the watched path is not an existing folder' 拒絕：fd 不是既有資料夾(不存在、為檔案，或 fd 本身為連結，含指向資料夾之連結)，含初次掃描完成後才消失(移走、離線)者；fd 成為資料夾後監看自動開始或恢復。既有而沒有檔案之資料夾回傳空陣列。③以 'failed to select: the source is cleared' 拒絕：clear 之後，等待中與其後之呼叫皆是；需要最後之資料者，於 clear 之前呼叫 select() 取得。</p>
+<p>select 之限制：保證之例外只有三項。①一列於某檔兩次載入之間搬入又搬走，或於一次列舉期間在檔案間移動，而其原檔從未載入亦未被該次列舉看到(隨即刪除，或連續移動)者，查不出；剛寫過而從未載入之檔於首次載入之前只有附加，而原有之列因所附加之內容不再有效(converter 依其後之列濾掉，或最後一列尚無換行而被接續成另一列)，同時移到先前確認過之檔者，亦查不出；該類檔之最後一列沒有換行，其主鍵在列尾而以無效字元(不是 UTF-8 者，如 Big5 之檔，或 U+FFFD)或 NUL 結尾，並被改寫成另一列者亦同。該次結果可能缺少該列，下一次呼叫即有。②一列移到曾載入而現內容不合格之檔(如主鍵重複)者，該檔以其最後之有效內容計，故結果缺少該列，至該檔修正為止；不因此拒絕，否則一檔長期不合格會使全部同步停擺。③同一檔持續以不到 2 秒之間隔寫入，或多個檔案持續消失、減少資料列者(含 converter 只留部分列者，見〈select 與 converter〉)，拒絕，不是缺列。以本供給器為來源之 by-orm 遇①②，而來源筆數不少於目標者(少於者整輪略過)，會刪除目標端之該列，待結果再有該列時重新新增，目標端另記之欄位因此遺失。另，資料列由一檔移到另一檔時，先加入再移除者兩檔可能同時有該列，結果內亦可能重複，by-orm 該輪以主鍵重複報錯而不寫入，移除後即恢復；先移除再加入者，其間來源沒有該列，by-orm 可能刪除後再新增。</p>
+<p>select 與 converter：converter 內不可等待同一供給器之 select()，該檔之載入或重讀等 converter 結束，而 select() 等該檔處理完，兩者互等而不落定；此情形不偵測。converter 只留部分資料列(如最後 N 列、最近一段時間)而使舊列隨附加退出者，每次附加都算減少資料列，多個檔案頻繁附加時 select() 會一直拒絕：這類篩選請放在 select() 之後。</p>
+<p>再次收到新增：已載入之檔再次收到新增(如監看之資料夾移走再復原)視同該檔變更：檔案狀態與載入當時相同者不重讀，不同者重讀並與記憶體內之資料比對，只送出差異；內容未變者不送出事件。原無資料列而重讀後仍無資料列之檔亦不送出事件。</p>
+<p>資料列處理：解析CSV後先剔除空列(無欄位，或全部欄位皆為空白字串，如空行、只有逗號之行、只有空白之行；只要有任一欄位非空白即保留)，其餘列不動。記憶體只存可比對之資料：首次載入(及舊側無資料之存檔)時，新資料須先通過與 wsemi ltdtDiffByKey 相同之檢測(各列須為物件且有key欄位，key值須為非空字串或有限數字，同一檔內key不得重複)，不符則不寫入記憶體、不送出insert(壞資料不進記憶體，亦不送到下游)，檔案修正後之下一次變更視同首次載入，以insert送出全部。檔案內容變更時以key對記憶體內該檔之舊資料比對(同上檢測，不符即拋錯)，比對與轉換(converter)皆成功後才更新記憶體並送出change事件；任一步拋錯時記憶體維持舊資料(不送出change事件)，檔案修正後之下一次變更會對舊資料比對，不遺失。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDataSourceFromCsv.mjs.html">WDataSourceFromCsv.mjs</a>, <a href="WDataSourceFromCsv.mjs.html#line40">line 40</a>
+        <a href="WDataSourceFromCsv.mjs.html">WDataSourceFromCsv.mjs</a>, <a href="WDataSourceFromCsv.mjs.html#line87">line 87</a>
     </li></ul></dd>
     
 
@@ -237,7 +247,7 @@
 
             
 
-            <td class="description last"><p>要監控的資料夾路徑</p></td>
+            <td class="description last"><p>要監控的資料夾路徑，須為資料夾本身(本身為連結者不會開始監看，見〈select 之拒絕〉)；可尚未存在，出現後自動開始監看。路徑符合監看者固定略過之樣式者(以 '~' 結尾、'.x.swp' 等，見〈監看範圍〉)不會有任何事件，於呼叫當下同步拋 Error('invalid fd: the folder name is ignored by the watcher')</p></td>
         </tr>
 
     
@@ -398,7 +408,7 @@
                 </td>
             
 
-            <td class="description last"><p>轉換函數，輸入 ltdt 回傳轉換後之 ltdt(可為 async；回傳值含非原生 thenable 皆以 await 取值)</p></td>
+            <td class="description last"><p>轉換函數，輸入 ltdt 回傳轉換後之 ltdt(可為 async；回傳值含非原生 thenable 皆以 await 取值)，須為陣列，否則該檔視為轉換失敗，錯誤為 Error('invalid result of converter: must be an array')</p></td>
         </tr>
 
     
@@ -438,7 +448,7 @@
                 </td>
             
 
-            <td class="description last"><p>觀察回調函數，原樣轉交給監看資料夾之 wsemi fsWatchFolder 的 opt.onTrace，故事件與其相同：於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次週期輪詢(含 watching 為是否已有 watcher、exists 為監看路徑目前是否為資料夾)；'watch' 時為 chokidar 之 watcher 剛建立；'ready' 時為 chokidar 初始掃描完成(此後新增之檔案才會被偵測)；'emit' 時為偵測到一個檔案事件(含 kind 為 add、change、unlink、addDir、unlinkDir，fp 為路徑，src 為 'watcher' 或 'timer')；'error' 時為 watcher 自身出錯；'unwatch' 時為開始關閉 watcher；'closed' 時為 watcher 已關閉；'clear' 時為 clear 被呼叫(僅首次)。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響偵測，預設 null</p></td>
+            <td class="description last"><p>觀察回調函數，監看資料夾之 wsemi fsWatchFolder 之各事件物件原樣轉送，故事件與其 opt.onTrace 相同：於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次週期輪詢(含 watching 為是否已有 watcher、exists 為監看路徑目前是否為資料夾)；'watch' 時為 chokidar 之 watcher 剛建立；'ready' 時為 chokidar 初始掃描完成(此時各檔通常尚未載入，需要資料者直接呼叫 select())；'emit' 時為偵測到一個檔案事件(含 kind 為 add、change、unlink、addDir、unlinkDir，fp 為路徑，src 為 'watcher' 或 'timer')；'error' 時為 watcher 自身出錯；'unwatch' 時為開始關閉 watcher；'closed' 時為 watcher 已關閉；'clear' 時為 clear 被呼叫(僅首次)。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響偵測，預設 null</p></td>
         </tr>
 
     
@@ -472,7 +482,7 @@
         
 <div class="param-desc">
     <ul>
-<li>具有 select 方法的事件發射器</li>
+<li>具有 select 方法(async，見〈select〉)與 clear 方法的事件發射器，可監聽 change 與 error 事件</li>
 </ul>
 </div>
 
@@ -511,13 +521,17 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>資料單向同步程序</p>
+<p>來源讀取失敗與沒有資料須分開回報：來源端函數(src.select、funGetVfpsSrc、funGetFiles)讀取失敗時須拋錯，不得回傳空陣列或只回傳一部分。來源清單(或 by-buffer 所保留之各輪)沒有任何檔案而目標端已有舊資料時，預設該輪失敗而不刪除(見 opt.allowEmptySource)；清單只缺一部分檔案時仍視為那幾個檔案已移除，本套件無從分辨</p>
+<p>同步出錯：同步函數所記錄之每一筆錯誤(srLog.error)各通知一次 trace 之 'fail' 並發一則 error 事件(帶原錯誤，不遮罩)，先於該輪之資料事件，該輪 done 之 ok 為 false；只有 funPreEnd 之失敗，與 by-buffer 清理下載歷史時之刪除失敗只記錄。資料事件只列已處理成功者，失敗者於下一輪重做；by-1to1 與 by-nto1 處理中斷(行程結束)或快取寫入失敗者，該輪各異動檔亦於下一輪重做(見 opt.fdFromStorageTempHash)。紀錄(srLog)之 msg 與 code 皆遮憑證；srLog 之函數拋錯或回傳之 Promise 被 reject 皆忽略，不影響同步</p>
+<p>前一輪未結束：觸發時前一輪仍在執行者略過本次，以同一物件 { event: 'compareAndSync', msg: 'previous round is still running, skip', round, numSkip, timeRun } 呼叫 srLog.info 並發 warn 事件(round 為執行中之輪，numSkip 為該輪起已略過之次數，timeRun 為該輪已執行之毫秒數)。不設逾時，亦不自動放行下一輪，否則兩輪會同時寫同一目標；故全部使用端函數(select、insert、save、del、funGetFiles、funGetVfpsSrc、funProc、funRemove、funPreEnd、funSyncStorage 等)與等待型事件之 pm 回覆須自帶時限，不落定者同步即停在該輪。warn 事件之監聽器出錯時記錄錯誤事件並發 error 事件，不改變執行中那一輪之結果</p>
+<p>狀態資料夾：同一行程內各同步器之狀態資料夾不得相同或互相包含(依實際位置判定，跟進連結；實際位置無從取得者比對絕對路徑)，by-1to1 與 by-nto1 為 fdFromStorageTempHash，by-buffer 為其全部資料夾。與他同步器所使用者重疊者每輪以 'state folders are in use by another syncer in this process' 失敗，不呼叫任何使用端函數，對方 clear 後(仍有一輪執行中者，於該輪結束後)自動開始。不同行程之間不偵測。by-orm 之一個目標亦只能有一個來源，不偵測</p>
 <p>事件監聽器出錯：資料事件(insert、save、del、add、modify、remove、change、change-all)之監聽器逐一呼叫(wsemi evEmit)，某監聽器同步拋錯或其回傳之原生 Promise 被 reject 時，同輪其後之事件照發，同一事件之其餘監聽器亦照呼叫(等待型事件之同步拋錯除外，見下)；每個出錯各記一次錯誤事件(srLog.error，event 為 compareAndSync)、通知 trace 之 'fail' 並發送 error 事件(帶原始拋出值)，該輪 done 之 ok 為 false(reject 於該輪結束後才發生者不改該輪已回報之結果，亦不影響其後之輪)。等待監聽器之事件(waitEmitInsert 等為 true，監聽器第 2 參數為 pm)為回覆型：某監聽器同步拋錯即不再呼叫該事件之其餘監聽器；拋錯或 reject 即以該錯誤 reject pm 而結束等待，惟監聽器已先回覆者以其回覆為準(以尚未落定之 Promise 回覆者，仍等它落定)。監聽器回傳 pm 本身者，pm 被 reject 亦視同其出錯(同一拋出值因而可能通報兩次)。該事件無監聽器時不等待。error 事件之監聽器出錯時其餘照呼叫，不再發 error 事件，只由 wsemi 以 console.error 輸出固定詞彙與錯誤類型。未給 srLog 且無 error 監聽器時，監聽器之出錯不會有任何輸出(給 onTrace 者仍有 'fail' 通知)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDataSyncer.mjs.html">WDataSyncer.mjs</a>, <a href="WDataSyncer.mjs.html#line45">line 45</a>
+        <a href="WDataSyncer.mjs.html">WDataSyncer.mjs</a>, <a href="WDataSyncer.mjs.html#line61">line 61</a>
     </li></ul></dd>
     
 
@@ -630,7 +644,7 @@
 
             
 
-            <td class="description last"><p>設定物件，除下列參數外，其餘設定會傳遞給對應模式的同步函數</p>
+            <td class="description last"><p>設定物件，須為一般物件(以 {} 或 Object.create(null) 建立)，只讀其自有屬性；除下列參數外，其餘設定會傳遞給對應模式的同步函數。給了類別實例、以 Object.create(設定) 建立之物件或陣列等者，其內之設定視為未給：timeInterval 等取預設，by-orm 之 key 取預設 'time'，其餘三種模式每輪以 'invalid opt: must be a readable object' 失敗</p>
                 <h6>Properties</h6>
                 
 
@@ -691,7 +705,7 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-orm' 時之資料來源，需提供 select 函數 (async)</p></td>
+            <td class="description last"><p>mode='by-orm' 時之資料來源，需提供 select 函數 (async)，讀取失敗時須拋錯；回傳非陣列、空陣列，或筆數少於目標(扣除已決定刪除而尚未刪掉之列)時該輪略過，不視為錯誤</p></td>
         </tr>
 
     
@@ -729,7 +743,7 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-orm' 時之資料目標，需提供 select、insert、save、del 函數 (async)，其中 select 須回傳陣列(目標尚無資料時為空陣列)，回傳非陣列(undefined、null、物件、字串、數字等)不視同空陣列，該輪記錄錯誤事件並拋錯中止(發送 error 事件，目標端不寫入)，與來源無資料之略過分開</p></td>
+            <td class="description last"><p>mode='by-orm' 時之資料目標，需提供 select、insert、save、del 函數 (async)，其中 select 須回傳陣列(目標尚無資料時為空陣列)，回傳非陣列(undefined、null、物件、字串、數字等)不視同空陣列，該輪記錄錯誤事件並拋錯中止(發送 error 事件，目標端不寫入)，與來源無資料之略過分開。有寫入之輪於寫完後再呼叫一次 select，以重讀之實況判定各列是否已寫入(不解讀 insert、save、del 之回傳值)，故須讀得到剛寫入之資料；未寫入之列不列入事件並發送 error 事件。各步驟依 insert、save、del 之順序，某步驟拒絕即不執行其後步驟；未完成之刪除於下一輪補做，惟該記錄只在記憶體內，行程於新增之後、刪除之前結束者，重啟後目標筆數仍多於來源時每輪略過，須人工刪除多出之列。save 為合併式之目標，來源移除之欄位於目標保留舊值，該列每輪重寫</p></td>
         </tr>
 
     
@@ -807,7 +821,207 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-buffer' 時取得來源檔案的函數 (async)，呼叫時傳入 (fdDw, opt)，fdDw 為本輪專屬之下載歷史資料夾路徑，其名稱為20碼數字(17碼毫秒時間戳+3碼序號，同一毫秒內序號遞增)，各輪互異不共用，依名稱排序即為各輪順序；同一毫秒內超過1000輪時該輪拋錯。本輪 funGetFiles 拋錯時其 fdDw 為下載未完成之資料夾(無完成狀態檔)，於其後之輪起依名稱與完成狀態檔逐一比對清除，其檔案不會進入儲存區；歷史保留數量 numKeep 只計下載完成之輪(資料夾與完成狀態檔同名皆在)。各資料夾(fdFromStorageTempHists、fdFromStorageTempHistStates、fdFromStorageTemp、fdFromStorage，useStorageHash 為 true 時另含 fdFromStorageHash)與本輪下載資料夾建立失敗(路徑已是檔案、為懸空連結、上層無法建立或無權限等；指向資料夾之連結視為已存在)時該輪拋錯，不續行，訊息為固定文字 'failed to create &lt;選項名&gt;'(本輪下載資料夾為 'failed to create download folder')。完成狀態檔寫入失敗、來源端檔案暫存區清空失敗、檔案複製至暫存區失敗或儲存區Hash寫入失敗時該輪拋錯(發送 error 事件)，訊息依序為固定文字 'failed to write completion state file'、'failed to clean fdFromStorageTemp'、'failed to copy file to fdFromStorageTemp'、'failed to write storage hash'(不帶路徑)，系統錯誤碼(如 EPERM、EBUSY、ENOSPC)設於 Error 之 code，前三者發生時儲存區尚未同步(儲存區Hash檔尚不存在而於同步前建立失敗者亦同)。清理下載歷史時刪除歷史資料夾或完成狀態檔失敗者，只記錄錯誤事件(event 為 proc-numKeep-fromStorageTempHists，msg 為 'failed to delete history folder' 或 'failed to delete completion state file'，另有 name 與有系統錯誤碼時之 code)，不中止該輪，該項目該輪不採用，之後各輪再刪除</p></td>
+            <td class="description last"><p>mode='by-buffer' 時取得來源檔案的函數 (async)，呼叫時傳入 (fdDw, opt)，fdDw 為本輪專屬之下載歷史資料夾路徑，其名稱為20碼數字(17碼毫秒時間戳+3碼序號，同一毫秒內序號遞增)，各輪互異不共用，依名稱排序即為各輪順序；同一毫秒內超過1000輪時該輪拋錯。本輪 funGetFiles 拋錯時其 fdDw 為下載未完成之資料夾(無完成狀態檔)，於其後之輪起依名稱與完成狀態檔逐一比對清除，其檔案不會進入儲存區；歷史保留數量 numKeep 只計下載完成之輪(資料夾與完成狀態檔同名皆在)。各資料夾(fdFromStorageTempHists、fdFromStorageTempHistStates、fdFromStorageTemp、fdFromStorage，useStorageHash 為 true 時另含 fdFromStorageHash)與本輪下載資料夾建立失敗(路徑已是檔案、上層無法建立或無權限等；指向資料夾之連結視為已存在)時該輪拋錯，不續行，訊息為固定文字 'failed to create &lt;選項名&gt;'(本輪下載資料夾為 'failed to create download folder')。完成狀態檔寫入失敗、來源端檔案暫存區清空失敗、檔案複製至暫存區失敗或儲存區Hash寫入失敗時該輪拋錯(發送 error 事件)，訊息依序為固定文字 'failed to write completion state file'、'failed to clean fdFromStorageTemp'、'failed to copy file to fdFromStorageTemp'、'failed to write storage hash'(不帶路徑)，系統錯誤碼(如 EPERM、EBUSY、ENOSPC)設於 Error 之 code，前三者發生時儲存區尚未同步(儲存區Hash檔尚不存在而於同步前建立失敗者亦同)。保留輪數內之歷史資料夾不是資料夾(如已換成連結)或無法讀取時，該輪拋錯 'failed to read history folder'(有系統錯誤碼者設於 code)，儲存區不動，否則只存在於該輪之檔案會自儲存區被移除；恢復後或該輪逾保留輪數後之各輪照常。清理下載歷史時刪除歷史資料夾或完成狀態檔失敗者，只記錄錯誤事件(event 為 proc-numKeep-fromStorageTempHists，msg 為 'failed to delete history folder' 或 'failed to delete completion state file'，另有 name 與有系統錯誤碼時之 code)，不中止該輪，該項目該輪不採用，之後各輪再刪除</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>allowEmptySource</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-buffer'、'by-1to1' 或 'by-nto1' 時，來源沒有任何檔案是否視為來源已清空而刪除目標端之資料。預設 false：funGetVfpsSrc 回傳空陣列而快取內有檔案(mode='by-1to1' 時新增之 funProc 以失敗結束者不計；處理中斷者，與 mode='by-nto1' 時 funProc 失敗之輪內者，可能已寫出故仍計)，或 by-buffer 保留之各輪皆無檔案而 fdFromStorage 內有項目時，該輪失敗而不刪除(未掛載之掛載點、離線之網路磁碟機、寫錯之資料夾都會列出空清單，無從分辨)。設為 true 前，須先確認列舉函數於來源離線時會拋錯，而不是回傳空清單。給了而非布林(含 'true'、1)者該輪以 'invalid opt.allowEmptySource: must be a boolean' 失敗。mode='by-orm' 不讀此選項(來源為空一律略過該輪)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fdFromStorageTempHists</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>'./_fromStorageTempHists'</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-buffer' 時來源端檔案下載歷史區資料夾。本參數與下列各資料夾選項之共同規則：給了而無效(非字串、空字串)者該輪以 'invalid opt.&lt;選項名&gt;: must be a non-empty string' 失敗(含 NUL 者為 'must not contain a NUL character'，純空白者為 'must be a non-blank string'，路徑中有一段為純空白者為 'must not contain a blank path segment')，不改用預設；同一同步器所用之各資料夾不得相同或互相包含(依實際位置判定，跟進連結)，重疊者該輪以 'invalid opt.&lt;選項名&gt;, …: must not be the same or contain one another' 失敗，實際位置無從判定者(如懸空連結)以 '…: must be paths whose real location can be read' 失敗；兩者皆先於建立、寫入與刪除任何資料夾</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fdFromStorageTempHistStates</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>'./_fromStorageTempHistStates'</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-buffer' 時來源端檔案下載歷史狀態區資料夾，規則同 fdFromStorageTempHists</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fdFromStorageTemp</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>'./_fromStorageTemp'</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-buffer' 時來源端檔案暫存區資料夾(每輪清空)，規則同 fdFromStorageTempHists</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fdFromStorage</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>'./_fromStorage'</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-buffer' 時來源端檔案儲存區資料夾(內容與保留各輪之檔案一致，多出者刪除)，規則同 fdFromStorageTempHists</p></td>
         </tr>
 
     
@@ -887,7 +1101,7 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-buffer' 時是否於 fdFromStorageHash 內輸出 hash.json(儲存區第1層各檔案之 id 與 md5 清單)。為 true 時每輪計算儲存區實際內容並與 hash.json 比對，本輪同步有異動或兩者不同(如之前之輪寫入 hash.json 失敗)皆視為有異動(發送 change-all)並重寫 hash.json；hash.json 以原子寫入(先寫同資料夾暫存檔再改名，寫入中途失敗時原檔仍完整)；hash.json 尚不存在時於同步前先以儲存區現況建立；內容無法解析(檔首之 BOM 不影響解析)者重寫並視為有異動，讀取失敗時該輪拋錯 'failed to read storage hash'。儲存區 fdFromStorage 不支援連結(含指向資料夾之目錄連結)，其檔案無法列舉(為連結、不存在或無法讀取)時該輪拋錯 'failed to list fdFromStorage'(系統錯誤碼設於 Error 之 code)</p></td>
+            <td class="description last"><p>mode='by-buffer' 時是否於 fdFromStorageHash 內輸出 hash.json(儲存區第1層各檔案之 id 與 md5 清單)。為 true 時每輪計算儲存區實際內容並與 hash.json 比對，本輪同步有異動或兩者不同(如之前之輪寫入 hash.json 失敗)皆視為有異動(發送 change-all)並重寫 hash.json；hash.json 以原子寫入(先寫同資料夾暫存檔再改名，寫入中途失敗時原檔仍完整)；hash.json 尚不存在時於同步前先以儲存區現況建立；內容無法解析(檔首之 BOM 不影響解析)者重寫並視為有異動，讀取失敗(含取其狀態失敗，不視為尚不存在)時該輪拋錯 'failed to read storage hash'(系統錯誤碼設於 Error 之 code)。儲存區 fdFromStorage 不支援連結(含指向資料夾之目錄連結)，其檔案無法列舉(為連結、不存在或無法讀取)時該輪拋錯 'failed to list fdFromStorage'(系統錯誤碼設於 Error 之 code)</p></td>
         </tr>
 
     
@@ -927,7 +1141,85 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-buffer' 且 useStorageHash 為 true 時 hash.json 所在資料夾，不得與 fdFromStorage 相同</p></td>
+            <td class="description last"><p>mode='by-buffer' 且 useStorageHash 為 true 時 hash.json 所在資料夾，規則同 fdFromStorageTempHists；useStorageHash 非 true 時不讀取</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fdSrcStorage</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-1to1' 時之來源端檔案儲存區資料夾，須已存在，否則該輪以 'invalid opt.fdSrcStorage: must be an existing directory' 失敗；只讀取，故可與他同步器共用(如 by-buffer 之 fdFromStorage)，惟不得與 fdFromStorageTempHash、fdSelfStorage 相同或互相包含</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fdSelfStorage</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>'./_selfStorage'</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-1to1' 時之本地端檔案儲存區資料夾，規則同 fdFromStorageTempHists。各同步器只處理自己快取內之檔案，故可共用，惟兩個來源有同名檔者後寫者覆蓋前者，不偵測</p></td>
         </tr>
 
     
@@ -967,7 +1259,7 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-1to1' 或 'by-nto1' 時來源端檔案hash暫存區資料夾，其內 hash.json 為上一輪成功後記錄之各檔案hash快取，內容須為陣列(檔首之 BOM 不影響解析)；快取檔無法解析或解析後非陣列(null、數字、字串、物件等)時，不視同無快取，該輪記錄錯誤事件(event 為 proc)並中止(回傳 bErr 為 true，不呼叫 funProc 與 funRemove，快取檔維持原樣)，須由使用端修正或刪除該快取檔。快取檔讀取(含無法解析)或寫入失敗時該輪同樣記錄錯誤事件並回傳 bErr 為 true，msg 為固定文字 'failed to read hash cache' 或 'failed to write hash cache'(不含檔案內容與路徑)，系統錯誤碼設於該紀錄之 code；快取檔以原子寫入(先寫同資料夾暫存檔再改名)，寫入中途失敗時原檔仍完整。hash暫存區與 mode='by-1to1' 之本地端檔案儲存區 fdSelfStorage 建立失敗(路徑已是檔案、為懸空連結等)時該輪同樣記錄錯誤事件並回傳 bErr 為 true，msg 為固定文字 'failed to create fdFromStorageTempHash' 或 'failed to create fdSelfStorage'，不呼叫 funGetVfpsSrc、funProc 與 funRemove</p></td>
+            <td class="description last"><p>mode='by-1to1' 或 'by-nto1' 時來源端檔案hash暫存區資料夾，規則同 fdFromStorageTempHists，其內 hash.json 為各檔案hash快取，內容須為陣列(檔首之 BOM 不影響解析)，各項為 { id, hash }，hash 為已處理成功之檔案內容 md5；尚未處理成功者 hash 帶有標記而必不等於任何檔案之 md5：修改或刪除未完成者為 'undone:&lt;原 md5&gt;'，從未新增成功者為 'undone-add:&lt;該次之 md5&gt;'(處理中、處理中斷、處理後之寫入失敗，或 mode='by-nto1' 時 funProc 失敗，可能已寫出)或 'failed-add:&lt;該次之 md5&gt;'(mode='by-1to1' 時該檔之 funProc 以失敗結束)，兩者只於來源清單為空時之處置不同(見 opt.allowEmptySource)。有異動之輪於呼叫任何回呼之前先將本輪各異動檔標為未完成並寫入，全部處理後再寫入結果(mode='by-nto1' 而 funProc 失敗者不寫入結果，維持呼叫前之內容；只有檔案順序不同之輪，各檔於呼叫前皆標為 'undone:&lt;原 md5&gt;'，未完成者下一輪以全部檔案列於 diff 再呼叫，並有含全部檔案之 modify 事件，內容未變者亦然)，故行程中斷、回呼失敗或第二次寫入失敗者，下一輪必重做(來源已恢復成原內容者亦然)；第一次即寫入失敗者該輪不呼叫任何回呼。沒有異動之輪不寫入。較早版本所寫之快取照常使用；快取檔無法解析或解析後非陣列(null、數字、字串、物件等)時，不視同無快取，該輪記錄錯誤事件(event 為 proc)並中止(回傳 bErr 為 true，不呼叫 funProc 與 funRemove，快取檔維持原樣)，須由使用端修正或刪除該快取檔。快取檔讀取(含取其狀態失敗，不視同首次執行；含無法解析)或寫入失敗時該輪同樣記錄錯誤事件並回傳 bErr 為 true，msg 為固定文字 'failed to read hash cache' 或 'failed to write hash cache'(不含檔案內容與路徑)，系統錯誤碼設於該紀錄之 code；快取檔以原子寫入(先寫同資料夾暫存檔再改名)，寫入中途失敗時原檔仍完整。hash暫存區與 mode='by-1to1' 之本地端檔案儲存區 fdSelfStorage 建立失敗(路徑已是檔案等)時該輪同樣記錄錯誤事件並回傳 bErr 為 true，msg 為固定文字 'failed to create fdFromStorageTempHash' 或 'failed to create fdSelfStorage'，不呼叫 funGetVfpsSrc、funProc 與 funRemove</p></td>
         </tr>
 
     
@@ -1005,7 +1297,7 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-1to1' 或 'by-nto1' 時取得來源檔案清單的函數 (async)，各項以 name 為主鍵與快取比對，name 須為非空字串且清單內不得重複；不符(wsemi ltdtDiffByKey 1.9.60 起)時該輪記錄錯誤事件(event 為 proc)並中止(回傳 bErr 為 true，不呼叫 funProc 與 funRemove，快取檔維持原樣)，清單修正後之下一輪對舊快取比對，不遺失</p></td>
+            <td class="description last"><p>mode='by-1to1' 或 'by-nto1' 時取得來源檔案清單的函數 (async)，須回傳陣列，回傳非陣列者該輪以 'invalid funGetVfpsSrc result: must be an array' 失敗，讀取失敗時須拋錯，空陣列之處置見 opt.allowEmptySource；各項以 name 為主鍵與快取比對，name 須為非空字串且清單內不得重複；不符(wsemi ltdtDiffByKey 1.9.60 起)時該輪記錄錯誤事件(event 為 proc)並中止(回傳 bErr 為 true，不呼叫 funProc 與 funRemove，快取檔維持原樣)，清單修正後之下一輪對舊快取比對，不遺失</p></td>
         </tr>
 
     
@@ -1043,7 +1335,7 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-1to1' 或 'by-nto1' 時處理檔案的函數 (async)；回傳值、Promise、thenable、同步拋錯、非同步拒絕皆同一處置：拋錯或拒絕時記錄錯誤事件(event 為 proc-add-call-funProc、proc-modify-call-funProc)並使該輪不更新快取(bErr 為 true)</p></td>
+            <td class="description last"><p>mode='by-1to1' 或 'by-nto1' 時處理檔案的函數 (async)；回傳值、Promise、thenable、同步拋錯、非同步拒絕皆同一處置：拋錯或拒絕時記錄錯誤事件(event 為 proc-add-call-funProc、proc-modify-call-funProc)，bErr 為 true。mode='by-1to1' 時逐檔計：成功之檔更新快取並列入事件，失敗之檔於快取內留為未完成、不列入事件，於下一輪重做；mode='by-nto1' 時整批計：失敗者該輪各異動檔皆留為未完成、不發資料事件，全部於下一輪重做；失敗前可能已寫出部分檔案，故其後來源清單為空時該輪仍失敗而不刪除，來源確已清空者須給 opt.allowEmptySource 為 true；所收各清單(add、diff、del、same)之先後不是來源之順序(diff、same 依快取內之順序)，合併須依順序者以 funGetVfpsSrc 所得之清單為準。須可重複執行：行程於處理中結束，或處理後之快取寫入失敗，已處理之檔案下一輪會再做一次。從未新增成功之檔於重做時仍以 'add'(by-nto1 為 add 清單)送出。mode='by-1to1' 而來源同時有只差大小寫之兩檔名，於不分大小寫之檔案系統上移除其一者，另一檔於下一輪以 'modify' 再處理一次(見 opt.funRemove)</p></td>
         </tr>
 
     
@@ -1081,7 +1373,45 @@
                 </td>
             
 
-            <td class="description last"><p>mode='by-1to1' 時移除檔案的函數 (async)；回傳值與拋錯之處置同 funProc(event 為 proc-remove-call-funRemove)</p></td>
+            <td class="description last"><p>mode='by-1to1' 時移除檔案的函數 (async)；回傳值與拋錯之處置同 funProc(event 為 proc-remove-call-funRemove)，亦須可重複執行，檔案已不存在也應視為成功(如 fs.rmSync(fp, { force: true }))：新增失敗之檔其來源隨後移除者亦呼叫本函數，以清除新增時可能已寫出之檔案。待刪檔名之目標檔即來源另一檔之目標檔者(只改大小寫之改名，於不分大小寫之檔案系統上)不呼叫而視為已移除，惟該另一檔於同一輪處理失敗者留為未完成、不列入事件，於下一輪一併重做。其判定只看 '<fdSelfStorage>/&lt;檔名&gt;'：取其狀態失敗(占用、無權等)者不呼叫本函數而記為失敗，msg 為固定文字 'failed to read the state of the target file'(系統錯誤碼設於該紀錄之 code)，於下一輪重做；檔案系統不提供檔案識別且實際路徑亦分不出者無從判定，照常呼叫；funProc 自訂目標檔名者，本函數須自行確認該檔未由來源之另一檔名寫入</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funPreEnd</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>mode='by-1to1' 時於該輪各檔處理後、寫入處理結果之快取前呼叫的函數 (async)，無異動之輪亦呼叫，於此之前即中止之輪(選項或清單無效、快取讀不到、呼叫回呼前之快取寫入失敗等)不呼叫；失敗時只記錄錯誤事件，不使該輪失敗</p></td>
         </tr>
 
     
@@ -1361,7 +1691,7 @@
                 </td>
             
 
-            <td class="description last"><p>log 器，需提供 info、error 函數(以方法呼叫，保留接收者 this，故以類別實作之 log 器可用；未給或不是函數者該項不輸出)；錯誤紀錄之錯誤帶字串 code 者(如系統錯誤碼)併記於 code 欄</p></td>
+            <td class="description last"><p>log 器，需提供 info、error 函數(以方法呼叫，保留接收者 this，故以類別實作之 log 器可用；未給或不是函數者該項不輸出)；錯誤紀錄之錯誤帶字串 code 者(如系統錯誤碼)併記於 code 欄，msg 與 code 皆遮憑證；其函數拋錯或回傳之 Promise 被 reject 皆忽略</p></td>
         </tr>
 
     
@@ -1401,7 +1731,7 @@
                 </td>
             
 
-            <td class="description last"><p>觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次計時觸發(含 n 為累計第幾次觸發自 1 起，locked 為上一輪尚未結束而跳過本輪，為 true 時不會有後續 begin)；'begin' 時為一輪同步開始(含 round 為第幾輪自 1 起，只計實際執行之輪，跳過者不計)；'emit' 時為即將發送一個事件(含 round，name 為事件名稱 'insert'、'save'、'del'、'add'、'modify'、'remove'、'change'、'change-all'，kind 為 name 是 'change' 時之 type 否則為 null，size 為該事件 items 筆數，name 是 'change-all' 時為 null)；'fail' 時為一輪同步出錯(含資料事件監聽器出錯)且即將發送 error 事件(含 round，msg 為錯誤訊息字串，不傳出 Error 物件，請由 error 事件取得；一輪內可能有多個，監聽器之 reject 亦可能晚於該輪之 done)；'done' 時為一輪同步結束且鎖已釋放(含 round，ok 為是否未出錯，b 為該輪是否有異動，bErr 為同步函數是否回報錯誤旗標)；'clear' 時為 clear 被呼叫(僅首次)。clear 後不再通知任何事件，進行中之輪的後續事件亦然。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響同步，預設 null</p></td>
+            <td class="description last"><p>觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次計時觸發(含 n 為累計第幾次觸發自 1 起，locked 為上一輪尚未結束而跳過本輪，為 true 時不會有後續 begin)；'begin' 時為一輪同步開始(含 round 為第幾輪自 1 起，只計實際執行之輪，跳過者不計)；'emit' 時為即將發送一個事件(含 round，name 為事件名稱 'insert'、'save'、'del'、'add'、'modify'、'remove'、'change'、'change-all'，kind 為 name 是 'change' 時之 type 否則為 null，size 為該事件 items 筆數，name 是 'change-all' 時為 null)；'fail' 時為一輪同步出錯(含同步函數已記錄之各筆錯誤與資料事件監聽器出錯)且即將發送 error 事件(含 round，msg 為錯誤訊息字串，不傳出 Error 物件，請由 error 事件取得；一輪內可能有多個，監聽器之 reject 亦可能晚於該輪之 done)；'done' 時為一輪同步結束且鎖已釋放(含 round，ok 為是否未出錯，b 為該輪是否有異動，bErr 為同步函數是否回報錯誤旗標)；'clear' 時為 clear 被呼叫(僅首次)。clear 後不再通知任何事件，進行中之輪的後續事件亦然。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響同步，預設 null</p></td>
         </tr>
 
     
@@ -1434,7 +1764,7 @@
 
         
 <div class="param-desc">
-    <p>回傳事件發送器並提供 clear 函數停止同步。mode='by-orm' 可監聽 insert、save、del、change、change-all 事件；mode='by-buffer' 可監聽 change-all 事件；mode='by-1to1' 或 'by-nto1' 可監聽 add、modify、remove、change、change-all 事件；各模式皆可監聽 error 事件</p>
+    <p>回傳事件發送器並提供 clear 函數停止同步。mode='by-orm' 可監聽 insert、save、del、change、change-all 事件；mode='by-buffer' 可監聽 change-all 事件；mode='by-1to1' 或 'by-nto1' 可監聽 add、modify、remove、change、change-all 事件；各模式皆可監聽 error 與 warn 事件。clear 後不再觸發新的一輪，執行中之輪仍會做完，其狀態資料夾於該輪結束後才釋放</p>
 </div>
 
 
@@ -1479,7 +1809,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="syncByBuffer.mjs.html">syncByBuffer.mjs</a>, <a href="syncByBuffer.mjs.html#line81">line 81</a>
+        <a href="syncByBuffer.mjs.html">syncByBuffer.mjs</a>, <a href="syncByBuffer.mjs.html#line100">line 100</a>
     </li></ul></dd>
     
 
@@ -1655,13 +1985,15 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>資料單向同步一次</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>資料單向同步一次</p>
+<p>寫入後之確認：有執行任何寫入(insert、save、del)者，寫完再呼叫一次 tar.select，以重讀之實況判定各列是否已落地，不解讀寫入函數之回傳值(各目標之回傳形狀與語意不同，自寫之目標可能不回傳)。insert 之列須已在目標；del 之列須已不在目標；save 之列須在目標，且該列與寫入前不同，或來源列之每個欄位值都已在目標列(目標多出之欄位不算失敗)。回傳之 insert、save、del 只列已落地者；某步驟未拒絕而有列未落地者記錄一則錯誤事件，其後步驟照做；某步驟拒絕者記錄錯誤事件且不執行其後步驟，該步驟已落地之列仍列入。重讀失敗者(拒絕或回傳非陣列)記錄錯誤事件(event 為 syncByOrm-confirm)，未拒絕之步驟視為已落地(寧可下一輪重做，不遺失)。</p>
+<p>未完成之刪除：已決定刪除而尚未刪掉之列會使目標筆數多於來源，故由呼叫端跨輪持有其主鍵(內部參數 ksDelWait)，筆數檢查時自目標筆數扣除，使下一輪能補刪；未給者該次呼叫自建空集合。該集合只在記憶體內，行程於新增之後、刪除之前結束者，重啟後目標筆數仍可能多於來源而每輪略過，須人工刪除多出之列，或等來源筆數追上。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="syncByOrm.mjs.html">syncByOrm.mjs</a>, <a href="syncByOrm.mjs.html#line23">line 23</a>
+        <a href="syncByOrm.mjs.html">syncByOrm.mjs</a>, <a href="syncByOrm.mjs.html#line63">line 63</a>
     </li></ul></dd>
     
 
@@ -1750,7 +2082,7 @@
 
             
 
-            <td class="description last"><p>資料來源，需提供 select 函數 (async)</p></td>
+            <td class="description last"><p>資料來源，需提供 select 函數 (async)，讀取失敗時須拋錯(不得回傳空陣列或不完整之資料)</p></td>
         </tr>
 
     
@@ -1774,7 +2106,7 @@
 
             
 
-            <td class="description last"><p>資料目標，需提供 select、insert、save、del 函數 (async)，其中 select 須回傳陣列(目標尚無資料時為空陣列)，回傳非陣列(undefined、null、物件、字串、數字等)不視同空陣列，記錄錯誤事件(event 為 syncByOrm-selectTar)並拋錯中止本輪，目標端不寫入</p></td>
+            <td class="description last"><p>資料目標，需提供 select、insert、save、del 函數 (async)，其中 select 須回傳陣列(目標尚無資料時為空陣列)且讀得到剛寫入之資料，回傳非陣列(undefined、null、物件、字串、數字等)不視同空陣列，記錄錯誤事件(event 為 syncByOrm-selectTar)並拋錯中止本輪，目標端不寫入</p></td>
         </tr>
 
     
@@ -1901,7 +2233,7 @@
                 </td>
             
 
-            <td class="description last"><p>log 器，需提供 info、error 函數(以方法呼叫，保留接收者 this；未給或不是函數者該項不輸出)</p></td>
+            <td class="description last"><p>log 器，需提供 info、error 函數(以方法呼叫，保留接收者 this；未給或不是函數者該項不輸出；其拋錯與回傳之 Promise 被 reject 皆忽略)</p></td>
         </tr>
 
     
@@ -1934,7 +2266,7 @@
 
         
 <div class="param-desc">
-    <p>回傳分類結果物件 { b, insert, save, del, same }，b 代表是否有異動，來源非陣列或為空陣列(無資料)，或筆數少於目標時跳過並回傳 null(來源為至少 1 筆之陣列，其元素為 {}、null、空字串等不可比對者不屬無資料，進入逐列檢測而拋錯，不靜默略過)；tar.select 回傳非陣列時拋錯(Error 訊息為固定文字，不帶回傳值)，與來源無資料之略過分開；來源或目標之資料列不符 wsemi ltdtDiffByKey(1.9.60 起)之檢測(非物件、缺 key 欄位、key 值為 undefined/null/空字串、同側 key 重複、key 值型別混用)時於比對處拋錯，此時 insert、save、del 皆尚未呼叫(目標端不寫入，本函數不持有跨輪狀態)，修正資料後之下一輪重新與目標比對</p>
+    <p>回傳分類結果物件 { b, bErr, insert, save, del, same }，b 代表是否有已落地之異動，bErr 代表寫入或確認是否出錯，出錯時另有內部欄位 errs(原錯誤之陣列)；來源非陣列或為空陣列(無資料)，或筆數少於目標(扣除尚未刪掉之列)時跳過並回傳 null(來源為至少 1 筆之陣列，其元素為 {}、null、空字串等不可比對者不屬無資料，進入逐列檢測而拋錯，不靜默略過；來源為空一律跳過，故不讀 opt.allowEmptySource)；tar.select 回傳非陣列時拋錯(Error 訊息為固定文字，不帶回傳值)，與來源無資料之略過分開；來源或目標之資料列不符 wsemi ltdtDiffByKey(1.9.60 起)之檢測(非物件、缺 key 欄位、key 值為 undefined/null/空字串、同側 key 重複、key 值型別混用)時於比對處拋錯，此時 insert、save、del 皆尚未呼叫(目標端不寫入)，修正資料後之下一輪重新與目標比對；開始寫入後之失敗一律不拋錯，以 bErr 與 errs 回報</p>
 </div>
 
 
@@ -1976,7 +2308,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:08:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 25 2026 20:10:18 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
