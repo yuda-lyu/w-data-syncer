@@ -83,7 +83,7 @@ describe('sync-cache-file', function() {
 
     let listNames = (fd) => sortBy(fs.readdirSync(fd))
 
-    //notFiles, hash檔之位置上不是檔案之各情形: put(hash檔路徑, 可用以放置連結目標之資料夾)放入該項目, 回傳取其現況之函數
+    //notFiles, hash檔之位置上不是檔案之各情形: put(hash檔路徑, 可用以放置連結目標之資料夾)放入該項目, 回傳取其現況之函數; 末項為寫入失敗之代碼(wsemi所給)
     let mkLink = (fdTar, fp) => {
         fs.symlinkSync(path.resolve(fdTar), fp, 'junction')
         links.push(fp)
@@ -93,17 +93,17 @@ describe('sync-cache-file', function() {
             fs.mkdirSync(fp)
             fs.writeFileSync(`${fp}/x`, 'X', 'utf8')
             return () => [fs.lstatSync(fp).isDirectory(), listNames(fp)]
-        }],
+        }, 'EISDIR'],
         ['a link to a folder', (fp, fdBase) => {
             fs.mkdirSync(`${fdBase}/real`, { recursive: true })
             fs.writeFileSync(`${fdBase}/real/x`, 'X', 'utf8')
             mkLink(`${fdBase}/real`, fp)
             return () => [fs.lstatSync(fp).isSymbolicLink(), listNames(`${fdBase}/real`)]
-        }],
+        }, 'EINVAL'],
         ['a link whose target does not exist', (fp, fdBase) => {
             mkLink(`${fdBase}/gone`, fp)
             return () => [fs.lstatSync(fp).isSymbolicLink(), fs.existsSync(`${fdBase}/gone`)]
-        }],
+        }, 'EINVAL'],
     ]
 
     let mkLog = () => {
@@ -376,7 +376,7 @@ describe('sync-cache-file', function() {
             })
 
             //快取檔之位置不是檔案者視同沒有快取(不當成讀取失敗), 於呼叫任何回呼之前之寫入即失敗而中止, 該項目不動
-            for (let [name, put] of notFiles) {
+            for (let [name, put, code] of notFiles) {
                 it(`should fail with the fixed message of writing before any callback, and keep what is there, when ${name} is at the place of the hash cache`, async function() {
                     let c = mkCase(`notfile-${mode}`, mode)
                     fs.mkdirSync(c.fdHash, { recursive: true })
@@ -386,7 +386,7 @@ describe('sync-cache-file', function() {
                     let rr = await c.run()
 
                     assert.strict.deepStrictEqual([rr.b, rr.bErr, map(rr.errs, 'message')], [false, true, ['failed to write hash cache']])
-                    assert.strict.deepStrictEqual(c.errors, [{ event: 'proc', msg: 'failed to write hash cache' }])
+                    assert.strict.deepStrictEqual(c.errors, [{ event: 'proc', msg: 'failed to write hash cache', code }])
                     assert.strict.deepStrictEqual(c.calls, ['list'])
                     assert.strict.deepStrictEqual([snap(), listNames(c.fdHash)], [before, ['hash.json']])
                 })
@@ -410,7 +410,7 @@ describe('sync-cache-file', function() {
                     let rr = await c.run()
 
                     assert.strict.deepStrictEqual([rr.b, rr.bErr], [false, true])
-                    assert.strict.deepStrictEqual(c.errors, [{ event: 'proc', msg: `failed to create ${optKey}` }])
+                    assert.strict.deepStrictEqual(c.errors, [{ event: 'proc', msg: `failed to create ${optKey}`, code: 'ENOTDIR' }])
                     assert.strict.deepStrictEqual(c.calls, [])
                     assert.strict.deepStrictEqual(fs.readFileSync(`${c.fdBase}/${name}`, 'utf8'), 'x')
                 })
@@ -466,7 +466,7 @@ describe('sync-cache-file', function() {
         let rr = await c.run()
 
         assert.strict.deepStrictEqual([rr.b, rr.bErr], [false, true])
-        assert.strict.deepStrictEqual(c.errors, [{ event: 'proc', msg: 'failed to create fdFromStorageTempHash' }])
+        assert.strict.deepStrictEqual(c.errors, [{ event: 'proc', msg: 'failed to create fdFromStorageTempHash', code: 'ENOTDIR' }])
         assert.strict.deepStrictEqual(c.calls, [])
     })
 
@@ -530,7 +530,7 @@ describe('sync-cache-file', function() {
 
                 let err = await catchErr(c.run({ 'a.txt': 'A1' }))
 
-                assertFsError(err, `failed to create ${optKey}`, undefined)
+                assertFsError(err, `failed to create ${optKey}`, 'ENOTDIR')
                 assert.strict.deepStrictEqual(c.calls, [])
                 assert.strict.deepStrictEqual(fs.readFileSync(`${fdRoot}/${name}`, 'utf8'), 'x')
             })
@@ -696,7 +696,7 @@ describe('sync-cache-file', function() {
         })
 
         //hash檔之位置不是檔案者, 與解析失敗不同, 以固定訊息拋錯而不覆蓋該項目; 亦不視為尚不存在而於同步前重建, 故儲存區已同步
-        for (let [name, put] of notFiles) {
+        for (let [name, put, code] of notFiles) {
             it(`should reject with the fixed message after the synchronization, and keep what is there, when ${name} is at the place of the storage hash file`, async function() {
                 let c = mkHashCase()
                 fs.mkdirSync(c.hash, { recursive: true })
@@ -705,7 +705,7 @@ describe('sync-cache-file', function() {
 
                 let err = await catchErr(c.run({ 'a.txt': 'A1' }))
 
-                assertFsError(err, 'failed to write storage hash', undefined)
+                assertFsError(err, 'failed to write storage hash', code)
                 assert.strict.deepStrictEqual([snap(), listNames(c.hash)], [before, ['hash.json']])
                 assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A1')
             })

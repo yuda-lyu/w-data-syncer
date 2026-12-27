@@ -84,7 +84,7 @@ describe('sync-fs-result', function() {
         return sortBy(fs.readdirSync(fd))
     }
 
-    //assertFsError, 拋出者為Error且訊息等於固定文字(不帶路徑), code等於系統錯誤碼(無系統錯誤碼者不設)
+    //assertFsError, 拋出者為Error且訊息等於固定文字(不帶路徑), code等於系統錯誤碼或wsemi所給之狀態不合代碼(兩者皆無者不設)
     let assertFsError = (err, msg, code) => {
         assert.strict.deepStrictEqual(err instanceof Error, true)
         assert.strict.deepStrictEqual(err.message, msg)
@@ -357,10 +357,48 @@ describe('sync-fs-result', function() {
             let err = await catchErr(c.run({}))
 
             //建立資料夾之結果須檢查(R-FSRESULT-01): 路徑為檔案時於建立步驟即中止, 不續行至清空
-            assertFsError(err, 'failed to create fdFromStorageTemp', undefined)
+            assertFsError(err, 'failed to create fdFromStorageTemp', 'ENOTDIR')
             assert.strict.deepStrictEqual(fs.readFileSync(c.temp, 'utf8'), 'x')
             assert.strict.deepStrictEqual(fs.existsSync(c.storage) ? fs.readdirSync(c.storage) : [], [])
         })
+
+        //讀不到狀態不當成可用(wsemi 1.9.128起之fsCreateFolder)
+        it(`should reject at the creating step with the code when the state of fdFromStorage cannot be read, and run normally once it can`, async function() {
+            let c = mkBuf()
+            await c.run({ 'a.txt': 'A1' })
+
+            let hit = failOn('lstatSync', endsWith('/storage'), 'EACCES')
+            let err = await catchErr(c.run({ 'a.txt': 'A2' }))
+            mock.restoreAll()
+
+            assert.strict.deepStrictEqual(hit.n >= 1, true)
+            assertFsError(err, 'failed to create fdFromStorage', 'EACCES')
+            assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A1')
+
+            await c.run({ 'a.txt': 'A2' })
+            assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A2')
+        })
+
+        //Windows上名為保留裝置名或以點、空白結尾之檔, wsemi 1.9.128起不寫出: 該輪失敗而不動儲存區, 直到該輪逾numKeep
+        for (let name of ['CON', 'a.', 'b ']) {
+            it(`should reject and leave the storage as it is when a downloaded file is named '${name}' on Windows, until that round is beyond numKeep`, async function() {
+                if (process.platform !== 'win32') {
+                    this.skip() //其他平台為一般名稱
+                }
+                let c = mkBuf({ numKeep: 2 })
+                await c.run({ 'old.txt': 'O' })
+
+                for (let files of [{ [name]: 'X', 'n.txt': 'N1' }, { 'old.txt': 'O2', 'n.txt': 'N2' }]) {
+                    let err = await catchErr(c.run(files))
+                    assertFsError(err, 'failed to copy file to fdFromStorageTemp', undefined)
+                    assert.strict.deepStrictEqual(snapshot(c.storage), 'old.txt=O')
+                }
+
+                //保留之2輪皆無該檔
+                await c.run({ 'n.txt': 'N3' })
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'n.txt=N3, old.txt=O2')
+            })
+        }
 
         it(`should reject before creating any folder when fdFromStorageTemp is a dangling link`, async function() {
             let c = mkBuf()
@@ -414,11 +452,11 @@ describe('sync-fs-result', function() {
         }
 
         let cases = [
-            ['a link to a folder', toLink, toFolder, undefined],
+            ['a link to a folder', toLink, toFolder, 'ENOTDIR'],
             ['a link whose target is gone', (c) => {
                 toLink(c)
                 fs.renameSync(`${fdRoot}/moved`, `${fdRoot}/gone`)
-            }, toFolder, undefined],
+            }, toFolder, 'ENOTDIR'],
             ['a folder that cannot be read', () => {
                 failOn('readdirSync', endsWith(`/hists/${name}`), 'EPERM')
             }, () => mock.restoreAll(), 'EPERM'],
@@ -443,7 +481,7 @@ describe('sync-fs-result', function() {
             let c = await mkHist({ numKeep: 1 })
             toLink(c)
             await c.run({ 'n.txt': 'N' })
-            assert.strict.deepStrictEqual(c.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name, msg: 'failed to delete history folder' }])
+            assert.strict.deepStrictEqual(c.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name, msg: 'failed to delete history folder', code: 'ENOTDIR' }])
             assert.strict.deepStrictEqual([snapshot(c.storage), snapshot(`${fdRoot}/moved`)], ['n.txt=N', 'old.txt=O'])
         })
 
@@ -514,7 +552,7 @@ describe('sync-fs-result', function() {
                 let done = await rec.next((e) => e.type === 'done', 'done')
                 ev.clear()
                 assert.strict.deepStrictEqual([done.ok, evs], [false, [['error', msg]]])
-                assert.strict.deepStrictEqual(c.errors, [{ event: 'compareAndSync', msg }])
+                assert.strict.deepStrictEqual(c.errors, [{ event: 'compareAndSync', msg, code: 'ENOTDIR' }])
                 assert.strict.deepStrictEqual(snapshot(c.storage), 'old.txt=O')
             }
             finally {
@@ -671,12 +709,12 @@ describe('sync-fs-result', function() {
 
             let rr = await c.run({ 'r.txt': 'R1' })
             assert.strict.deepStrictEqual(rr, { b: true })
-            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp)])
+            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp, 'EINVAL')])
             assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
 
             c.errors.length = 0
             await c.run({ 's.txt': 'S1' })
-            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp)])
+            assert.strict.deepStrictEqual(c.errors, [entry(nameA, msgFp, 'EINVAL')])
         })
 
         it(`should log an unfinished history entry that is a link to a folder, leave the link target untouched and keep its files out of the storage`, async function() {
@@ -692,7 +730,7 @@ describe('sync-fs-result', function() {
             let rr = await c.run({ 'r.txt': 'R1' })
 
             assert.strict.deepStrictEqual(rr, { b: true })
-            assert.strict.deepStrictEqual(c.errors, [entry(nameB, msgFd)])
+            assert.strict.deepStrictEqual(c.errors, [entry(nameB, msgFd, 'ENOTDIR')])
             assert.strict.deepStrictEqual(snapshot(fdOut), 'ext.txt=EXT')
             assert.strict.deepStrictEqual(snapshot(c.storage), 'r.txt=R1')
         })

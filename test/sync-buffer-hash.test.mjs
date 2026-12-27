@@ -161,7 +161,7 @@ describe('sync-buffer-hash', function() {
 
             let err = await catchErr(run({ 'a.txt': 'A1' }, mkOpt()))
 
-            assertFsError(err, 'failed to list fdFromStorage', undefined)
+            assertFsError(err, 'failed to list fdFromStorage', 'ENOTDIR')
             assert.strict.deepStrictEqual(fs.existsSync(fpHash), false)
             //拆除連結後指向處完好
             unlinkAll()
@@ -178,7 +178,7 @@ describe('sync-buffer-hash', function() {
 
             let err = await catchErr(run({ 'a.txt': 'A2' }, mkOpt()))
 
-            assertFsError(err, 'failed to list fdFromStorage', undefined)
+            assertFsError(err, 'failed to list fdFromStorage', 'ENOTDIR')
             assert.strict.deepStrictEqual(fs.readFileSync(fpHash, 'utf8'), before)
             unlinkAll()
             assert.strict.deepStrictEqual(fs.statSync(fdReal).isDirectory(), true)

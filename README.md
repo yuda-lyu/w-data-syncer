@@ -479,6 +479,22 @@ ev.on('error', (err) => {
 
 ## Breaking changes
 
+### More failures carry a `code`, and folders that cannot be read stop the round
+Applies to the release after 1.0.122 (requires `wsemi` 1.9.128 or later). The messages are unchanged.
+
+- `code` of the errors and of the log entries (`by-1to1`, `by-nto1`, `by-buffer`)
+  - Before: a failure that is not reported by the operating system itself had no `code`.
+  - Now: it has one, e.g. `ENOTDIR` when a file or a link is where a folder is needed (`failed to create <option>`, `failed to list fdFromStorage`, `failed to read history folder`, `failed to delete history folder`), `EISDIR` or `EINVAL` when a folder or a link is where a file is needed (`failed to write hash cache`, `failed to write storage hash`, `failed to delete completion state file`).
+  - What to do: code that treats a missing `code` as a special case has to accept these.
+- A working folder whose state cannot be read (`lstat` refused, e.g. `EACCES`)
+  - Before: the round went on, and could fail later or update `fdFromStorage` first.
+  - Now: the round fails at once with `failed to create <option>` and that `code`; no callback is called.
+  - What to do: nothing; the next round starts again.
+- On Windows, a downloaded file whose name Windows does not keep as written: a reserved device name without an extension such as `CON`, or a name ending with a dot or a space (`by-buffer`)
+  - Before: it was synchronized into `fdFromStorage`, where most programs cannot open or delete it.
+  - Now: the round fails with `failed to copy file to fdFromStorageTemp` and `fdFromStorage` stays as it is; so do the following rounds, until that round is beyond `numKeep`.
+  - What to do: let `funGetFiles` skip or rename such files; to go on at once, delete the file from its folder in `fdFromStorageTempHists`.
+
 ### Unreleased
 Applies to the release after 1.0.121.
 
