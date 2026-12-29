@@ -9,7 +9,7 @@ import { createRecorder } from './tools/syncerTraceKit.mjs'
 
 
 //by-buffer 之儲存區 hash 清單(useStorageHash): 清單須與儲存區實際內容一致, 每次清單改變須回報(b 為 true, WDataSyncer 發 change-all)
-//  同步後寫入失敗者, 下一輪以清單與實際內容之差異重算並補發; 儲存區無法列舉(連結、不存在、讀取失敗)者該輪拋固定訊息, 不輸出空清單
+//  同步後寫入失敗者, 下一輪以清單與實際內容之差異重算並補發; 儲存區無法列舉(不存在、讀取失敗)者該輪拋固定訊息, 為連結者以其實際位置照常同步(規則帳本R-FD-LINK-01), 不輸出空清單
 //  故障以 node:test 之 mock 讓 node 之 fs 指定方法於指定路徑拋錯(wsemi 經同一個 fs 物件呼叫)
 describe('sync-buffer-hash', function() {
 
@@ -155,33 +155,30 @@ describe('sync-buffer-hash', function() {
             links.push(fdStorage)
         }
 
-        it('should reject with the fixed message when fdFromStorage is a link to a folder, writing nothing into its target', async function() {
+        it('[R] should synchronize the folder it points to, removing the files the source no longer has, when fdFromStorage is a link to a folder', async function() {
             let fdReal = `${fdRoot}/real`
-            mkLink(fdReal, { 'keep.txt': 'KEEP' })
+            mkLink(fdReal, { 'old.txt': 'OLD' })
 
-            let err = await catchErr(run({ 'a.txt': 'A1' }, mkOpt()))
+            let r = await run({ 'a.txt': 'A1' }, mkOpt())
 
-            assertFsError(err, 'failed to list fdFromStorage', 'ENOTDIR')
-            assert.strict.deepStrictEqual(fs.existsSync(fpHash), false)
-            //拆除連結後指向處完好
+            assert.strict.deepStrictEqual(r, { b: true })
+            assert.strict.deepStrictEqual(readHash(), md5Of({ 'a.txt': 'A1' }))
+            //連結仍在, 指向處即為同步後之內容
+            assert.strict.deepStrictEqual(fs.lstatSync(fdStorage).isSymbolicLink(), true)
             unlinkAll()
-            assert.strict.deepStrictEqual(fs.readdirSync(fdReal), ['keep.txt'])
-            assert.strict.deepStrictEqual(fs.readFileSync(`${fdReal}/keep.txt`, 'utf8'), 'KEEP')
+            assert.strict.deepStrictEqual(fs.readdirSync(fdReal), ['a.txt'])
+            assert.strict.deepStrictEqual(fs.readFileSync(`${fdReal}/a.txt`, 'utf8'), 'A1')
         })
 
-        it('should reject with the fixed message after the synchronization when a hash file already exists and fdFromStorage is a link, keeping the hash file as it was', async function() {
+        it('[R] should go on with the hash file which already exists when fdFromStorage is replaced by a link', async function() {
             await run({ 'a.txt': 'A1' }, mkOpt())
-            let before = fs.readFileSync(fpHash, 'utf8')
             fs.rmSync(fdStorage, { recursive: true, force: true })
             let fdReal = `${fdRoot}/real`
             mkLink(fdReal)
 
-            let err = await catchErr(run({ 'a.txt': 'A2' }, mkOpt()))
-
-            assertFsError(err, 'failed to list fdFromStorage', 'ENOTDIR')
-            assert.strict.deepStrictEqual(fs.readFileSync(fpHash, 'utf8'), before)
-            unlinkAll()
-            assert.strict.deepStrictEqual(fs.statSync(fdReal).isDirectory(), true)
+            assert.strict.deepStrictEqual(await run({ 'a.txt': 'A2' }, mkOpt()), { b: true })
+            assert.strict.deepStrictEqual(readHash(), md5Of({ 'a.txt': 'A2' }))
+            assert.strict.deepStrictEqual(await run({ 'a.txt': 'A2' }, mkOpt()), { b: false })
         })
 
         it('should reject with the fixed message when fdFromStorage is a dangling link', async function() {

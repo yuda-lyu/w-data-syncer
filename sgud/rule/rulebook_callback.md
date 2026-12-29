@@ -71,8 +71,12 @@
   7. `fdSrcStorage`(`by-1to1`,只讀)以 `rd.read` 取值,非既存資料夾者以 `invalid opt.fdSrcStorage: must be an existing directory` 拒絕該輪;不用 `nonBlank`(只讀,不建立).
   8. `allowEmptySource` 決定是否刪除,以 `rd.strict('allowEmptySource', false, isbol, 'a boolean')` 讀取,給了而非布林即拒絕(R-SYNC-EMPTY-01);`useStorageHash` 只決定是否輸出清單,以 `rd` 寬鬆讀取.
   9. **全部檢測先於任何副作用**:`by-buffer` 之 `numKeep`、`allowEmptySource` 與全部路徑先讀完,再判定重疊(R-FD-SEPARATE-01),才建立資料夾;`by-1to1`、`by-nto1` 之讀取置於 `try` 內,拒絕時記 `event: 'proc'` 並回 `bErr: true`.
-  10. `WDataSourceFromCsv` 之 `converter`、`onTrace` 以 `rd(…, isfun, …)` 讀取(2026-12-25),只讀自有屬性,不是函數者取預設(原樣回傳;無回調).其餘函數型選項與物件型選項(`src`、`tar`、`srLog`)仍以 `get(opt, …)` 讀取,其檢測不屬本規則(各站點自有檢查,或交由後續呼叫拋錯).
-- 站點全集(盤點指令:`git grep --untracked -nE "\brd(\.[a-zA-Z]+)?\(" -- src`;2026-12-25 實跑命中 25 處:`WDataSyncer.mjs` 6、`WDataSourceFromCsv.mjs` 4、`syncByOrm.mjs` 1、`syncBy1To1.mjs` 4、`syncByNTo1.mjs` 2、`syncByBuffer.mjs` 8,與下表相符;`getOptReader(` 取得讀取器於 6 檔各一次):
+  10. `WDataSourceFromCsv` 之 `converter`、`onTrace` 以 `rd(…, isfun, …)` 讀取(2026-12-25),只讀自有屬性,不是函數者取預設(原樣回傳;無回調).其餘見規則 12.
+  11. **`WDataSyncer` 於呼叫當下讀取 `opt` 一次**(`rd.rest()`,自有鍵之快照;2026-12-29 dy1783,外審 A4、D5),各輪只用此份:其後修改 `opt` 不生效.改前各輪重讀,一輪之中或各輪之間之資料夾、主鍵可能不一致.`src`、`tar`、`srLog` 仍為使用端之物件,其函數於使用時才取.交給 `funGetFiles` 之第 2 引數仍為使用端自己之 `opt`,套件不再讀取.
+  12. **使用端函數與物件型選項**(`funGetFiles`、`funProcGetFilesBefore`、`funProcGetFilesAfter`、`funSyncStorage`、`funGetVfpsSrc`、`funProc`、`funRemove`、`funPreEnd`、`src`、`tar`)以 `rd.strictRaw(鍵)` 讀取(2026-12-29 dy1783):只讀自有屬性;讀取拋錯者以 `invalid opt.<鍵>: must be a readable value` 使該輪失敗,不當成未給(當成未給會改用預設之同步方式).種類不符者之處置不變(R-USERFUN-01).`srLog` 以 `rd.read` 讀取,讀不到者視為未給.
+  13. **`opt` 給了而不是一般物件者,四種模式一律每輪失敗**(2026-12-29 dy1783,外審 B4;dspec〈輸入參數之檢測機制〉V4 丙):`WDataSyncer` 於每輪開始時 `rd.assertOpt()`,以 `invalid opt: must be a readable object` 發 `error` 事件,不呼叫任何回呼、不建立資料夾.改前 `by-orm` 照常以其 `src`、`tar` 執行而 `key` 為預設.
+  14. **拒絕之訊息**依 V19(2026-12-29 dy1783,外審 B6):`invalid mode: must be one of 'by-orm', 'by-buffer', 'by-1to1', 'by-nto1'`、`invalid opt.funGetFiles: must be a function`、`invalid funSyncStorage result: must be a boolean`.盤點:`git grep --untracked -nE "new (Type)?Error\(" -- src`,各則為 `invalid <名稱>: must …` 或固定之 `failed to …`;刻意不改者三則:`<回呼名> is not a function`(同直接呼叫之訊息,R-USERFUN-01 規則 2)、`too many rounds within the same millisecond`、`state folders are in use by another syncer in this process`(皆為執行時之狀態,不是輸入不符).
+- 站點全集(盤點指令:`git grep --untracked -nE "\brd(\.[a-zA-Z]+)?\(" -- src`;2026-12-29 實跑命中 39 處:`WDataSyncer.mjs` 11、`WDataSourceFromCsv.mjs` 4、`syncByOrm.mjs` 1、`syncBy1To1.mjs` 8、`syncByNTo1.mjs` 4、`syncByBuffer.mjs` 11,與下表相符〔另有 `rd.rest()`、`rd.assertOpt()` 各 1〕;`getOptReader(` 取得讀取器於 7 檔各一次.`git grep --untracked -nE "\bget\(opt\b" -- src` 為 0:不經讀取器而讀 `opt` 者沒有):
 
 | 選項 | 站點 | 讀取 | 無效值之處置 |
 |---|---|---|---|
@@ -89,9 +93,15 @@
 | `fdSrcStorage` | `syncBy1To1.mjs` | `rd.read` 後查是否為既存資料夾 | 拒絕該輪 |
 | `allowEmptySource` | `syncBy1To1.mjs`、`syncByNTo1.mjs`、`syncByBuffer.mjs` | `rd.strict(…, isbol)` | 拒絕該輪 |
 | `useStorageHash` | `syncByBuffer.mjs` | `rd(…, isbol)` | 預設 `false` |
+| `src`、`tar`、`funGetFiles` | `WDataSyncer.mjs` | `rd.strictRaw` | 讀不到者該輪失敗(規則 12) |
+| `onTrace` | `WDataSyncer.mjs` | `rd.read` 後經 wsemi `getTrace` | 無回調 |
+| `funGetVfpsSrc`、`funProc`、`funRemove`、`funPreEnd` | `syncBy1To1.mjs`(4)、`syncByNTo1.mjs`(前 2) | `rd.strictRaw` | 同上 |
+| `funProcGetFilesBefore`、`funProcGetFilesAfter`、`funSyncStorage` | `syncByBuffer.mjs` | `rd.strictRaw` | 同上;不是函數者視為未給 |
+| `srLog` | `_syncKit.mjs` 之 `getSrLog`(另一讀取器) | `getOptReader(…).read` | 不記錄 |
 
 - `nonBlank` 之盤點指令:`git grep --untracked -nE "strictPath\(" -- src`;2026-12-24 命中 8 處,皆帶 `{ nonBlank: true }`.
-- `opt` 須為一般物件:給了類別實例、`Object.create(設定)`、陣列者,以 `rd.strict` 系列讀取之站點拒絕(`invalid opt: must be a readable object`),只用寬鬆讀取之站點(`WDataSyncer` 之執行參數、`by-orm` 之 `key`)取預設.JSDoc 與 README 註明.
+- `opt` 須為一般物件:給了類別實例、`Object.create(設定)`、陣列者,每輪皆拒絕(`invalid opt: must be a readable object`,規則 13);其 `timeInterval`、等待旗標取預設.JSDoc 與 README 註明.
+- 測試(規則 11～14):`test/syncer_opt_snapshot.test.mjs`(呼叫後修改資料夾、主鍵、`src`、`srLog` 等不生效;各鍵只讀一次;不讀原型鏈;類別實例、`Object.create`、陣列、已撤銷之 Proxy × 四種模式;讀不到之函數;`mode` 之訊息不帶輸入值).
 - 測試(規則 10):`test/sfcsv_heads.test.mjs`(`describe('converter and onTrace read only the own property of opt')`).
 - 測試(規則 6~9,2026-12-24):`test/sync-path-opt.test.mjs`(各路徑鍵之無效值〔含純空白、全形空白、含純空白之一段〕、未建立任何夾、既有內容不變、預設值、`useStorageHash` 非 `true` 時不讀、`fdSrcStorage` 不存在)、`test/sync-empty-source.test.mjs`(`describe('opt.allowEmptySource')`).
 - 測試:`test/sync-opt-read.test.mjs`(`timeInterval` 以假時鐘/計數驗預設值之採用,不實際等待;`numKeep` 之有效與無效值;五個旗標與 `key` 之原型鏈污染案,污染後以 `delete` 還原)、`test/sfcsv_heads.test.mjs` DS18(`key` 只讀自身屬性;未給或無效時以預設 `time` 檢查同檔內重複之鍵);`test/sync-opt-warn.test.mjs`(`opt.debug: true` 時無效值之警告文字逐字釘住,含 tag `w-data-syncer <函數名>`、`must be <描述>`、`using default <預設>`:`timeInterval`、五個旗標、`syncByOrm` 與 `WDataSourceFromCsv` 之 `key`、`numKeep`、`useStorageHash`).指令:`npm test`.
@@ -100,7 +110,7 @@
 
 - 來源:2026-12-22 ds1055 修正輪 DS3(原五處各自複製 `srLogInfo`/`srLogError` 包裝).
 - 規則:
-  1. `WDataSyncer`、`syncByOrm`、`syncBy1To1`、`syncByNTo1`、`syncByBuffer` 以 `getSrLog(opt)`(`src/_syncKit.mjs`)取得 `{ srLogInfo, srLogError }`,不自寫包裝.`srLog` 未給或其 `info`/`error` 非函數者該項為空函數;呼叫時才經 `srLog[name](...args)` 取用(保留 `this`,使 `srLog` 為類別實例或依賴 `this` 之物件時可用,不於建立時取出後脫離呼叫).
+  1. `WDataSyncer`、`syncByOrm`、`syncBy1To1`、`syncByNTo1`、`syncByBuffer` 以 `getSrLog(opt)`(`src/_syncKit.mjs`;只讀 `opt` 之自有屬性,2026-12-29)取得 `{ srLogInfo, srLogError }`,不自寫包裝.`srLog` 未給或其 `info`/`error` 非函數者該項為空函數;呼叫時才經 `srLog[name](...args)` 取用(保留 `this`,使 `srLog` 為類別實例或依賴 `this` 之物件時可用,不於建立時取出後脫離呼叫).
   2. **隔離**(2026-12-24 ds1533):呼叫以 `callUserFun` 包覆,同步拋錯與回傳之 Promise 被 reject 皆忽略.改前 `srLog.info` 於該輪收尾時拋錯會使鎖不解除,其後不再同步.
   3. **錯誤紀錄之欄位**(2026-12-24 ds1533):帶外來錯誤者一律展開 `getErrFields(err)`,得 `msg`(經 `getErrorMessage` 與 `maskDiagText`)與 `code`(為非空字串者,亦遮憑證;讀取拋錯者不附).盤點:`git grep --untracked -nE "srLogError\(" -- src`,2026-12-25 命中 15 處,其中 13 處展開 `getErrFields`(其與 `WDataSourceFromCsv` 之 `fail` 共用 `getErrText`),其餘 2 處為固定文字(`syncByOrm` 之 `tar.select` 非陣列、未落地者〔另附之 `err` 亦經 `getErrFields`〕).
 - 站點全集(盤點指令:`git grep --untracked -nE "getSrLog\(" -- src`;2026-12-24 命中 6 處:`_syncKit.mjs` 之定義與 5 個呼叫站點〔`WDataSyncer.mjs`、`syncByOrm.mjs`、`syncBy1To1.mjs`、`syncByNTo1.mjs`、`syncByBuffer.mjs` 各 1〕;`git grep --untracked -nE "get\(srLog|srLog\[" -- src` 只命中 `_syncKit.mjs`,其餘檔不自行取用 `srLog`).

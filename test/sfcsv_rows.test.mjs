@@ -265,10 +265,10 @@ describe('sfcsv_rows', function() {
         }
 
         it(`should keep the old data when the converter fails while the changes are being prepared, then send the lost changes with the next change`, async function() {
-            //converter僅於收到「只含t3之新增子集」時拋錯一次(內容判斷, 不依呼叫次序): 比對成功但轉換新增資料失敗
+            //converter僅於首次收到含t3之內容時拋錯(內容判斷, 不依呼叫次序): 比對成功但轉換失敗
             let armed = true
             let converter = (ltdt) => {
-                if (armed && ltdt.length === 1 && ltdt[0].time === 't3') {
+                if (armed && ltdt.some((dt) => dt.time === 't3')) {
                     armed = false
                     throw new Error('converter boom')
                 }

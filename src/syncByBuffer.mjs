@@ -1,4 +1,5 @@
 import fs from 'fs'
+import path from 'path'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import map from 'lodash-es/map.js'
@@ -8,8 +9,8 @@ import sortBy from 'lodash-es/sortBy.js'
 import take from 'lodash-es/take.js'
 import takeRight from 'lodash-es/takeRight.js'
 import isEqual from 'lodash-es/isEqual.js'
+import isarr from 'wsemi/src/isarr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
-import iseint from 'wsemi/src/iseint.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import cint from 'wsemi/src/cint.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
@@ -26,8 +27,9 @@ import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsWriteText from 'wsemi/src/fsWriteText.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
+import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
-import { getSrLog, getErrFields, chkFoldersSeparate, ensureFolder, writeJsonFile, secSince } from './_syncKit.mjs'
+import { getSrLog, getErrFields, chkFoldersSeparate, ensureFolder, resolveFolders, writeJsonFile, secSince } from './_syncKit.mjs'
 
 
 function fsGetFiles(fd, msg) {
@@ -80,13 +82,36 @@ function readStorageHash(fp) {
 }
 
 
+//isSameHashs, 儲存區hash檔所載清單與實際清單是否相同: 兩者皆依id以碼元順序排序後比對(檔案系統列舉之順序、他程式改寫之順序不算異動); 所載不是清單者為不同
+function isSameHashs(rows, hashs) {
+    let sort = (vs) => {
+        return [...vs].sort((a, b) => {
+            let [ka, kb] = [get(a, 'id'), get(b, 'id')]
+            return ka < kb ? -1 : (ka > kb ? 1 : 0)
+        })
+    }
+    return isarr(rows) && isEqual(sort(rows), sort(hashs))
+}
+
+
 //歷史名稱長度: 17碼毫秒時間戳(YYYYMMDDHHmmssSSS)+3碼序號
 let lenHistMs = 17
 let lenHistSeq = 3
 
 
-//reHist, 歷史名稱之格式
-let reHist = new RegExp(`^\\d{${lenHistMs + lenHistSeq}}$`)
+//reHist, 歷史名稱之格式: 有效之日期時刻(YYYYMMDDHHmmss), 現行者其後接3碼毫秒與3碼序號, 較早版本者只到秒
+let reHist = /^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])([01]\d|2[0-3])([0-5]\d){2}(\d{6})?$/
+
+
+/**
+ * 判定名稱是否為本套件所產生之下載歷史名稱，為列舉、記錄與刪除下載歷史時之唯一判準：不符者不是本套件之項目，一律不碰
+ * @private
+ * @param {String} name - 下載歷史區或歷史狀態區內之項目名稱
+ * @returns {Boolean} 回傳是否為歷史名稱
+ */
+function isHistName(name) {
+    return reHist.test(name)
+}
 
 
 /**
@@ -107,13 +132,10 @@ function genHistName(fdHists, fdHistStates) {
     each([fdHists, fdHistStates], (fd) => {
         each(fsTreeFolder(fd, { levelLimit: 1 }), (v) => {
             let name = v.name
-            if (name.length === lenHistMs + lenHistSeq && name.startsWith(msp)) {
-                let tail = name.slice(lenHistMs)
 
-                //序號尾碼須為整數才納入計算, 同毫秒時間戳之他名稱(如'abc'、'0x5'、'1.5'、'x12')非本函數所產生, 不使cint轉為0或進位而影響序號
-                if (iseint(tail, { use: 'count' })) {
-                    seq = Math.max(seq, cint(tail) + 1)
-                }
+            //同毫秒時間戳之他名稱(如尾碼為'abc'、'0x5'、'1.5')非本函數所產生, 不影響序號; 較早版本之名稱只到秒, 不會以毫秒時間戳起首
+            if (isHistName(name) && name.startsWith(msp)) {
+                seq = Math.max(seq, cint(name.slice(lenHistMs)) + 1)
             }
         })
     })
@@ -132,7 +154,7 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
 
     //funGetFiles
     if (!isfun(funGetFiles)) {
-        throw new Error(`funGetFiles must be a function`)
+        throw new Error('invalid opt.funGetFiles: must be a function')
     }
 
     //numKeep, 保留輪數: 決定歷史資料夾之刪除, 屬規格〈輸入參數之檢測機制〉§11 之決定刪除時機之 opt(K3 例外): 未給(undefined、null)取預設10;
@@ -146,6 +168,11 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
 
     //useStorageHash, 只決定是否輸出清單, 無效者取預設
     let useStorageHash = rd('useStorageHash', false, isbol, 'a boolean', 'false')
+
+    //其餘使用端函數, 不是函數者視為未給; 讀不到者(如存取器拋錯)拋錯而不當成未給, 否則會改用預設之同步
+    let funProcGetFilesBefore = rd.strictRaw('funProcGetFilesBefore')
+    let funProcGetFilesAfter = rd.strictRaw('funProcGetFilesAfter')
+    let funSyncStorage = rd.strictRaw('funSyncStorage')
 
     //kpFd, 各資料夾: 皆為寫入或刪除之目標, 給了而無效(含純空白: Windows上建得出來而檔案總管開不了也刪不掉)即拒絕(不改用預設), 全部讀完才開始建立
     let kpFd = {
@@ -169,7 +196,6 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
         kpFd.fdFromStorageHash = rd.strictPath('fdFromStorageHash', './_fromStorageHash', { nonBlank: true })
 
     }
-    let { fdFromStorageTempHists, fdFromStorageTempHistStates, fdFromStorageTemp, fdFromStorage, fdFromStorageHash } = kpFd
 
     //check, 各資料夾重疊時, 清空或刪除其一會刪掉另一個之檔案
     chkFoldersSeparate(kpFd)
@@ -179,17 +205,14 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
         ensureFolder(fd, `failed to create ${name}`)
     })
 
+    //resolveFolders, 其後只用解析連結後之位置
+    let { fdFromStorageTempHists, fdFromStorageTempHistStates, fdFromStorageTemp, fdFromStorage, fdFromStorageHash } = kpFd = resolveFolders(kpFd)
+
     //own, 登記狀態資料夾, 已由他同步器使用者拋錯
     own(Object.values(kpFd))
 
-    //funProcGetFilesBefore
-    let funProcGetFilesBefore = get(opt, 'funProcGetFilesBefore', null)
-
-    //funProcGetFilesAfter
-    let funProcGetFilesAfter = get(opt, 'funProcGetFilesAfter', null)
-
-    //funSyncStorage
-    let funSyncStorage = get(opt, 'funSyncStorage', null)
+    //fdsReal, 下載歷史區與歷史狀態區於本輪開始時之實際位置, 供刪除前確認; 實際位置取不到者, 其後之列舉(fsTreeFolder)亦失敗而走不到刪除
+    let fdsReal = map([fdFromStorageTempHists, fdFromStorageTempHistStates], fsRealPath)
 
     //srLogInfo, srLogError
     let { srLogInfo, srLogError } = getSrLog(opt)
@@ -246,24 +269,30 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
     if (true) {
         srLogInfo({ event: `proc-numKeep-fromStorageTempHists`, msg: 'start...' })
 
-        //vfpsState
+        //vfpsState, 只取名稱為歷史名稱之檔案, 其餘不屬本套件, 不動
         vfpsState = fsTreeFolder(fdFromStorageTempHistStates, { levelLimit: 1 })
-        vfpsState = filter(vfpsState, { isFolder: false })
+        vfpsState = filter(vfpsState, (v) => !v.isFolder && isHistName(v.name))
         vfpsState = sortBy(vfpsState, 'name') //與vfds同基準升序, 保持兩者對應一致
         // console.log('vfpsState', vfpsState, size(vfpsState))
 
         //kpState, 完成狀態檔名稱之集合
         let kpState = new Set(map(vfpsState, 'name'))
 
-        //vfds, 名稱為歷史名稱而項目不是資料夾者(如指向之目標不存在之連結)亦列入, 不當成該輪不存在: 仍於保留輪數內者由kpFile之列舉中止本輪, 其餘每輪再試刪除; 其他名稱之檔案不屬本套件, 不動
+        //vfds, 只取名稱為歷史名稱者, 其餘不論檔案或資料夾皆不屬本套件, 不動. 項目不是資料夾者(如指向之目標不存在之連結)亦列入, 不當成該輪不存在: 仍於保留輪數內者由kpFile之列舉中止本輪, 其餘每輪再試刪除
         vfds = fsTreeFolder(fdFromStorageTempHists, { levelLimit: 1 })
-        vfds = filter(vfds, (v) => v.isFolder || kpState.has(v.name) || reHist.test(v.name))
+        vfds = filter(vfds, (v) => isHistName(v.name))
         vfds = sortBy(vfds, 'name') //明確依時間戳資料夾名升序, 確保takeRight取到最新numKeep筆與同名檔取最新版, 不依賴readdir平台順序
         // console.log('vfds', vfds, size(vfds))
 
         //delHist, 刪除下載歷史區之資料夾或完成狀態檔, 失敗時記錄錯誤事件而不中止本輪: 該項目本輪不論刪除成敗皆不採用, 仍存在者由之後各輪之同一比對與numKeep再次刪除
         let delHist = (funDel, v, msg) => {
             try {
+
+                //check, 其所在之資料夾須仍於本輪開始時之實際位置, 上層於本輪中換成連結者, 其內者可能為他人之檔案
+                if (!fdsReal.includes(fsRealPath(path.dirname(v.path)))) {
+                    throw new Error(msg)
+                }
+
                 chkFsResult(funDel(v.path), msg)
             }
             catch (err) {
@@ -417,7 +446,7 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
 
         //check
         if (!isbol(bChange)) {
-            throw new Error(`funSyncStorage return value must be boolean`)
+            throw new Error('invalid funSyncStorage result: must be a boolean')
         }
 
         srLogInfo({ event: `proc-funSyncStorage-fromStorageTemp-to-fromStorage`, msg: 'done' })
@@ -439,7 +468,7 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
         let hashs = await calcHashs()
 
         //bChange, 本輪同步有異動, 或實際內容與hash檔所載不同(之前之輪同步後寫入失敗, 其異動尚未回報)
-        bChange = bChange || !isEqual(readStorageHash(fpHash), hashs)
+        bChange = bChange || !isSameHashs(readStorageHash(fpHash), hashs)
 
         //check
         if (bChange) {

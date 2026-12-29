@@ -11,17 +11,11 @@ import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
-import { getSrLog, getErrFields, callUserFun, chkSrcFiles, chkFoldersSeparate, ensureFolder, readHashCache, diffHashs, genSameTargets, secSince } from './_syncKit.mjs'
+import { getSrLog, getErrFields, callUserFun, chkSrcFiles, chkFoldersSeparate, ensureFolder, resolveFolders, readHashCache, diffHashs, genSameTargets, secSince } from './_syncKit.mjs'
 
 
 //own, 內部參數, 由WDataSyncer給予之狀態資料夾登記函數, 單獨呼叫本函數者不登記
 let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
-
-    //params
-    let funGetVfpsSrc = get(opt, 'funGetVfpsSrc')
-    let funProc = get(opt, 'funProc')
-    let funRemove = get(opt, 'funRemove')
-    let funPreEnd = get(opt, 'funPreEnd')
 
     //srLogInfo, srLogError
     let { srLogInfo, srLogError } = getSrLog(opt)
@@ -47,6 +41,12 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
         //rd, 讀取opt: 只讀opt自有屬性; 寫入或刪除之資料夾與決定是否刪除者, 給了而無效(含純空白)即拒絕(不改用預設), 全部檢測先於建立任何資料夾, 由下方catch記錄
         let rd = getOptReader('w-data-syncer syncBy1To1', opt)
 
+        //使用端函數, 讀不到者(如存取器拋錯)拋錯而不當成未給
+        let funGetVfpsSrc = rd.strictRaw('funGetVfpsSrc')
+        let funProc = rd.strictRaw('funProc')
+        let funRemove = rd.strictRaw('funRemove')
+        let funPreEnd = rd.strictRaw('funPreEnd')
+
         //fdFromStorageTempHash, 來源端檔案hash暫存區
         let fdFromStorageTempHash = rd.strictPath('fdFromStorageTempHash', './_fromStorageTempHash', { nonBlank: true })
 
@@ -56,9 +56,9 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
         //allowEmptySource
         let allowEmptySource = rd.strict('allowEmptySource', false, isbol, 'a boolean')
 
-        //fdSrcStorage, 來源端檔案儲存區, 須已存在
+        //fdSrcStorage, 來源端檔案儲存區, 須已存在, 可為指向資料夾之連結
         let fdSrcStorage = rd.read('fdSrcStorage')
-        if (!fsIsFolder(fdSrcStorage)) {
+        if (!fsIsFolder(fdSrcStorage, { followLink: true })) {
             throw new Error('invalid opt.fdSrcStorage: must be an existing directory')
         }
 
@@ -68,6 +68,9 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
         //資料夾建立失敗(路徑為檔案、上層無法建立、無權限等)即以固定訊息中止本輪, 不續行呼叫使用端函數, 由下方catch記錄(系統錯誤碼設於code)
         ensureFolder(fdFromStorageTempHash, 'failed to create fdFromStorageTempHash')
         ensureFolder(fdSelfStorage, 'failed to create fdSelfStorage')
+
+        //resolveFolders, 其後只用解析連結後之位置
+        ;({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage } = resolveFolders({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage }))
 
         //own, 登記狀態資料夾, 已由他同步器使用者拋錯; fdSrcStorage只讀, fdSelfStorage只刪自己快取內之檔, 皆可共用而不登記
         own([fdFromStorageTempHash])

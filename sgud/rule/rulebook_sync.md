@@ -6,7 +6,7 @@
 
 - 來源:wsemi `ltdtDiffByKey` 對非陣列亦非物件之輸入改回空結果(wsemi 下一版,2026-11-12);原則:自有套件不留相容路徑、品質優先,不把非陣列視同 `[]`.
 - 規則:凡以 `ltdtDiffByKey` 比對之「舊側」資料,來自外部(目標端 `select()` 回傳值、磁碟快取檔)者,於比對前須確認為陣列(`isarr`,空陣列合法=尚無資料);非陣列時**記錄錯誤事件並中止本輪**,訊息為固定文字、不帶輸入值,不改寫任何持久狀態(目標端、快取檔).不得放行(放行後 `sortBy` 或舊版 `ltdtDiffByKey` 會將其當成空陣列,來源全數被當成新增;新版 `ltdtDiffByKey` 則回空結果而靜默不同步,同時快取被覆寫).
-- 來源清單(2026-12-24 ds1533):`by-1to1`、`by-nto1` 之 `funGetVfpsSrc` 回傳值亦須為陣列,由 `_syncKit.mjs` 之 `chkSrcFiles` 於計算 hash 之前檢查,非陣列以 `invalid funGetVfpsSrc result: must be an array` 中止.改前 `{}` 經逐項處理函數成為空清單,已同步之檔案全數刪除.
+- 來源清單(2026-12-24 ds1533):`by-1to1`、`by-nto1` 之 `funGetVfpsSrc` 回傳值亦須為陣列,由 `_syncKit.mjs` 之 `chkSrcFiles` 於計算 hash 之前檢查,非陣列以 `invalid funGetVfpsSrc result: must be an array` 中止.改前 `{}` 經逐項處理函數成為空清單,已同步之檔案全數刪除.各項之檢查(陣列之洞、`null`、沒有 `path`)見 R-SRC-ITEM-01.
 - 站點全集與判準(盤點指令:`git grep --untracked -nE "ltdtDiffByKey\(|chkSrcFiles\(" -- src`;2026-12-25 實跑,`ltdtDiffByKey(` 之程式站點 5 處:`WDataSourceFromCsv.mjs` 2〔皆非外部舊側,見表末〕、`_syncKit.mjs` 之 `diffHashs` 1〔`syncBy1To1.mjs`、`syncByNTo1.mjs` 共用,快取已先經下表之檢查〕、`syncByOrm.mjs` 2〔主比對,與寫入後確認單列是否相同之 `isSame`〕;`chkSrcFiles(` 呼叫 2 處;另有 JSDoc 文字 1 處與定義 1 處):
 
 | 站點 | 舊側資料來源 | 判準 |
@@ -34,7 +34,7 @@
 
 | 站點 | 持有之跨輪狀態 | 判準 |
 |---|---|---|
-| `src/WDataSourceFromCsv.mjs` `readSave`(有舊資料) | 記憶體 `memory`(各檔之 `ltdt`、`ltdtFmt`) | 已套:比對 → 轉換整體與 add/diff/del → `memory.set` → `emit`;比對或轉換拋錯時記憶體維持舊值並拋錯(舊值必可比對,見不變量) |
+| `src/WDataSourceFromCsv.mjs` `readSave`(有舊資料) | 記憶體 `memory`(各檔之 `ltdt`、`ltdtFmt`) | 已套:比對 → 轉換(只一次,R-CSV-CONVERT-01)→ `memory.set` → `emit`;比對或轉換拋錯時記憶體維持舊值並拋錯(舊值必可比對,見不變量) |
 | `src/WDataSourceFromCsv.mjs` `readSave`(舊側無資料或記憶體無此檔) | 同上 | 已套:呼叫 `load`,先驗證新資料,不符則不寫入、不 `emit`、拋錯;已載入之檔原無資料列而仍無者直接返回,不 `emit`(R-CSV-READD-01) |
 | `src/WDataSourceFromCsv.mjs` `readInsert` | 同上 | 已套:呼叫 `load`(同上);`parseText`、驗證、轉換皆在 `memory.set` 之前,拋錯時記憶體不變(無此檔) |
 | `src/WDataSourceFromCsv.mjs` `remove` | 同上 | 已套:記憶體無此檔(未進記憶體,下游從未收到其資料)則直接返回,不報錯、不送 `del` |
@@ -115,5 +115,6 @@
   1. 前一輪未結束時,每次觸發以同一物件呼叫 `srLog.info` 並發 `warn` 事件:`{ event: 'compareAndSync', msg: 'previous round is still running, skip', round, numSkip, timeRun }`(`round` 為執行中之輪;`numSkip` 為該輪起已略過之次數,下一輪由 1 起算;`timeRun` 為已執行之毫秒數).trace 之 `tick`(`locked: true`)照發.
   2. 不設逾時、不自動釋放鎖:使用端函數仍在執行時放行下一輪,等於兩輪同時寫同一目標.使用端函數與等待型事件之回覆須自帶時限(JSDoc、README).
   3. 收尾(`finally`)先解鎖與釋放狀態資料夾,再寫完成紀錄與 trace.
+  4. 於觀察回調或紀錄之函數內呼叫 `clear()` 者之處置見 R-SYNCER-CLEAR-01.
 - 站點:`src/WDataSyncer.mjs` 之 `setInterval` 回呼(盤點指令:`git grep --untracked -nE "\block\b" -- src`,程式行皆在該檔).
 - 測試:`test/syncer_state.test.mjs`(`describe('a round still running')`、`should unlock before writing the done record`).指令:`npm test`.

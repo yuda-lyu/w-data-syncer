@@ -171,6 +171,29 @@ describe('sync-fs-result', function() {
             let sentAll = mode === 'by-1to1' ? ['add:a.txt', 'add:b.txt', 'preEnd'] : ['add:a.txt|b.txt diff:']
             let sentModB = mode === 'by-1to1' ? ['modify:b.txt', 'preEnd'] : ['add: diff:b.txt']
 
+            //Windows上名為保留裝置名或以點、空白結尾之檔: by-1to1、by-nto1不寫出檔案, 只把檔名原樣交給回呼, 由回呼決定略過或改名
+            for (let name of ['CON', 'a.', 'b ']) {
+                it(`${mode} should pass a source file named '${name}' to the callback by its own name and call it once on Windows`, async function() {
+                    if (process.platform !== 'win32') {
+                        this.skip() //其他平台為一般名稱
+                    }
+                    let c = mkCase(mode)
+                    await c.run()
+                    c.calls.length = 0
+
+                    fs.writeFileSync(`\\\\?\\${path.resolve(c.fdSrc)}\\${name}`, 'X', 'utf8')
+                    let r = await c.run()
+                    assert.strict.deepStrictEqual([r.b, r.bErr, c.errors], [true, false, []])
+                    assert.strict.deepStrictEqual(c.calls, mode === 'by-1to1' ? [`add:${name}`, 'preEnd'] : [`add:${name} diff:`])
+
+                    //已完成者不再處理
+                    c.calls.length = 0
+                    r = await c.run()
+                    assert.strict.deepStrictEqual([r.b, r.bErr], [false, false])
+                    assert.strict.deepStrictEqual(c.calls, mode === 'by-1to1' ? ['preEnd'] : [])
+                })
+            }
+
             for (let code of ['EPERM', null]) {
 
                 it(`${mode}: should log the fixed message ${code ? `with code ${code}` : 'without a code'} and send nothing when the hash cache cannot be read`, async function() {

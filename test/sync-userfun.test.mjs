@@ -438,10 +438,34 @@ describe('sync-userfun', function() {
 
         for (let k of kinds) {
             if (k.ok) {
-                it(`should accept ${k.name} as funGetFiles`, async function() {
+                it(`should call ${k.name} given as funGetFiles once with the empty folder of this round and the settings, wait for it, put the files it wrote into the storage and pass on its return value`, async function() {
                     let m = mkBuf('gf-ok')
-                    let r = await syncByBuffer(k.make([{ name: 'x.txt', path: 'x' }]), m.opt)
-                    assert.strict.deepStrictEqual(typeof r.b, 'boolean')
+                    let list = [{ name: 'x.txt', path: 'x' }]
+                    let fun = k.make(list)
+                    let calls = []
+                    let after = []
+                    let opt = {
+                        ...m.opt,
+                        funProcGetFilesAfter: (...args) => {
+                            after.push(args)
+                            return args[1]
+                        },
+                    }
+                    let r = await syncByBuffer((...args) => {
+                        calls.push({ args, names: fs.readdirSync(args[0]) })
+                        fs.writeFileSync(`${args[0]}/x.txt`, 'X', 'utf8')
+                        return fun(...args)
+                    }, opt)
+                    assert.strict.deepStrictEqual(r, { b: true })
+                    assert.strict.deepStrictEqual([calls.length, calls[0].args.length, calls[0].args[1] === opt, calls[0].names], [1, 2, true, []])
+
+                    //本輪之資料夾在下載歷史區之內, 名稱為20碼數字, 且為唯一之一輪
+                    let [fdDw] = calls[0].args
+                    let hists = fs.readdirSync(m.opt.fdFromStorageTempHists)
+                    assert.strict.deepStrictEqual([hists.length, /^\d{20}$/.test(hists[0]), fdDw], [1, true, `${m.opt.fdFromStorageTempHists}/${hists[0]}`])
+                    assert.strict.deepStrictEqual(after, [[fdDw, list]])
+                    assert.strict.deepStrictEqual(fs.readdirSync(m.opt.fdFromStorage).map((name) => [name, fs.readFileSync(`${m.opt.fdFromStorage}/${name}`, 'utf8')]), [['x.txt', 'X']])
+                    assert.strict.deepStrictEqual(m.lg.errors, [])
                 })
 
                 it(`should accept ${k.name} as funProcGetFilesBefore and funProcGetFilesAfter (the value returned by After is used as the file list)`, async function() {
@@ -485,6 +509,21 @@ describe('sync-userfun', function() {
                     await assert.rejects(syncByBuffer(m.getFiles, { ...m.opt, funSyncStorage: k.make() }), (err) => err === boom)
                 })
             }
+        }
+
+        for (let [name, v] of [['undefined', undefined], ['null', null], ['a string', 'fun'], ['an object', {}]]) {
+            it(`should reject with a fixed message, creating no folder, when funGetFiles is ${name}`, async function() {
+                let m = mkBuf('gf-type')
+                await assert.rejects(syncByBuffer(v, m.opt), { message: 'invalid opt.funGetFiles: must be a function' })
+                assert.strict.deepStrictEqual(fs.existsSync(m.fd), false)
+            })
+        }
+
+        for (let [name, v] of [['undefined', undefined], ['null', null], ['1', 1], [`'true'`, 'true']]) {
+            it(`should reject with a fixed message when funSyncStorage gives ${name} instead of a boolean`, async function() {
+                let m = mkBuf('ss-type')
+                await assert.rejects(syncByBuffer(m.getFiles, { ...m.opt, funSyncStorage: () => v }), { message: 'invalid funSyncStorage result: must be a boolean' })
+            })
         }
 
     })

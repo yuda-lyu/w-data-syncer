@@ -595,7 +595,7 @@ describe('sync-cache-file', function() {
 
         }
 
-        //(下載歷史區、歷史狀態區、暫存區與儲存區為連結者, 後續之列舉與清空本就拒絕, 不在此列)
+        //(下載歷史區、歷史狀態區、暫存區與儲存區為連結者見sync-link-folder.test.mjs)
         it('should work as before when the hash folder is a link to an existing folder', async function() {
             let c = mkBuf({ useStorageHash: true })
             let fdReal = `${fdRoot}/real-hash`

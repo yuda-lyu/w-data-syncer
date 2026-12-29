@@ -127,9 +127,9 @@ describe('sync-err-fields', function() {
 
     it('[R] should mask the code of a history record that cannot be deleted', async function() {
         let ori = fs.rmSync
-        fs.mkdirSync(`${fdRoot}/hists/00000000000000000000`, { recursive: true })
+        fs.mkdirSync(`${fdRoot}/hists/20000101000000000000`, { recursive: true })
         mock.method(fs, 'rmSync', function(...args) {
-            if (String(args[0]).includes('00000000000000000000')) {
+            if (String(args[0]).includes('20000101000000000000')) {
                 throw Object.assign(new Error('EPERM: denied'), { code: 'EPERM' })
             }
             return ori.apply(this, args)
@@ -141,7 +141,7 @@ describe('sync-err-fields', function() {
             fdFromStorage: `${fdRoot}/storage`,
             funGetFiles: async () => {},
         })
-        assert.deepEqual(log.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name: '00000000000000000000', msg: 'failed to delete history folder', code: 'EPERM' }])
+        assert.deepEqual(log.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name: '20000101000000000000', msg: 'failed to delete history folder', code: 'EPERM' }])
     })
 
 })

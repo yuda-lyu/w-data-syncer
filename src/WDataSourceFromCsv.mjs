@@ -15,6 +15,7 @@ import isstr from 'wsemi/src/isstr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import isnum from 'wsemi/src/isnum.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
@@ -26,7 +27,7 @@ import ltdtDiffByKey from 'wsemi/src/ltdtDiffByKey.mjs'
 import fsWatchFolder from 'wsemi/src/fsWatchFolder.mjs'
 import wdc from 'w-data-csv/src/WDataCsv.mjs'
 import { msStable, isIgnored, getState, isSameState, isOldState, listStates, listFiles } from './_csvKit.mjs'
-import { getErrText } from './_syncKit.mjs'
+import { getErrText, copyData } from './_syncKit.mjs'
 
 
 //msLook, 尚未寫完之檔每隔此毫秒數再取一次狀態
@@ -69,18 +70,24 @@ let msgCleared = 'failed to select: the source is cleared'
  *
  * select 之拒絕：不以部分檔案之資料列代替，否則下游會把缺少之資料列當成已移除而刪除；原因排除後之呼叫即恢復。①以 'failed to select: some csv files are not loaded' 拒絕：有檔案存在而尚無可用資料(檢測或轉換失敗，且先前未曾載入成功)；有檔案因占用、無權等而讀不到現況；監看範圍內任一層列舉或取狀態失敗(無權之子資料夾、目標不存在之連結等；有系統錯誤碼者設於 code)，此時不移除任何檔；某一檔案持續寫入，單次呼叫已等待其 30 秒(逐檔計算，自呼叫起算，其他檔案之載入與 converter 之時間不計)；重新確認 5 次後仍不斷有檔案消失、減少資料列，或於首次載入之前又有附加以外之異動。②以 'failed to select: the watched path is not an existing folder' 拒絕：fd 不是既有資料夾(不存在、為檔案，或 fd 本身為連結，含指向資料夾之連結)，含初次掃描完成後才消失(移走、離線)者；fd 成為資料夾後監看自動開始或恢復。既有而沒有檔案之資料夾回傳空陣列。③以 'failed to select: the source is cleared' 拒絕：clear 之後，等待中與其後之呼叫皆是；需要最後之資料者，於 clear 之前呼叫 select() 取得。
  *
+ * clear：停止監看。已排隊而尚未開始之載入與移除不執行；進行中之那一個檔讀完或轉換完即停，不更新資料，不送 change 與 error 事件。
+ *
  * select 之限制：保證之例外只有三項。①一列於某檔兩次載入之間搬入又搬走，或於一次列舉期間在檔案間移動，而其原檔從未載入亦未被該次列舉看到(隨即刪除，或連續移動)者，查不出；剛寫過而從未載入之檔於首次載入之前只有附加，而原有之列因所附加之內容不再有效(converter 依其後之列濾掉，或最後一列尚無換行而被接續成另一列)，同時移到先前確認過之檔者，亦查不出；該類檔之最後一列沒有換行，其主鍵在列尾而以無效字元(不是 UTF-8 者，如 Big5 之檔，或 U+FFFD)或 NUL 結尾，並被改寫成另一列者亦同。該次結果可能缺少該列，下一次呼叫即有。②一列移到曾載入而現內容不合格之檔(如主鍵重複)者，該檔以其最後之有效內容計，故結果缺少該列，至該檔修正為止；不因此拒絕，否則一檔長期不合格會使全部同步停擺。③同一檔持續以不到 2 秒之間隔寫入，或多個檔案持續消失、減少資料列者(含 converter 只留部分列者，見〈select 與 converter〉)，拒絕，不是缺列。以本供給器為來源之 by-orm 遇①②，而來源筆數不少於目標者(少於者整輪略過)，會刪除目標端之該列，待結果再有該列時重新新增，目標端另記之欄位因此遺失。另，資料列由一檔移到另一檔時，先加入再移除者兩檔可能同時有該列，結果內亦可能重複，by-orm 該輪以主鍵重複報錯而不寫入，移除後即恢復；先移除再加入者，其間來源沒有該列，by-orm 可能刪除後再新增。
  *
  * select 與 converter：converter 內不可等待同一供給器之 select()，該檔之載入或重讀等 converter 結束，而 select() 等該檔處理完，兩者互等而不落定；此情形不偵測。converter 只留部分資料列(如最後 N 列、最近一段時間)而使舊列隨附加退出者，每次附加都算減少資料列，多個檔案頻繁附加時 select() 會一直拒絕：這類篩選請放在 select() 之後。
  *
  * 再次收到新增：已載入之檔再次收到新增(如監看之資料夾移走再復原)視同該檔變更：檔案狀態與載入當時相同者不重讀，不同者重讀並與記憶體內之資料比對，只送出差異；內容未變者不送出事件。原無資料列而重讀後仍無資料列之檔亦不送出事件。
  *
+ * 交給使用端之資料：change 事件之資料、select() 之結果與 converter 所收之列皆為複本，就地修改不影響本供給器其後之比對與結果；同一事件之各監聽器收到同一份。
+ *
+ * 轉換：給了 converter 者，每次載入或重讀一個檔只呼叫一次，傳入該檔全部之列；change 事件之 ltdtFmt 與 select() 皆取自同一次之結果，事件內之 ltdt 為轉換前之列，比對亦只用轉換前之列。首次載入之 insert 與檔案移除之 del，其 ltdtFmt 為該檔全部轉換後之列；其餘之事件只含來自該事件各列者，新增與修改取自該次之結果，刪除取自上一次之結果，依 converter 所回傳之順序。轉換後之列來自哪一列，依序以下列認定：為所收之同一物件(就地修改)；其餘以 key 之值(數字與同值之數字字串視為相同)，須各列皆對得上且互不相同；否則筆數相同者依位置；再否則只取 key 對得上者。皆對不上者(如合計列)不列入該事件，只在 select() 內。
+ *
  * 資料列處理：解析CSV後先剔除空列(無欄位，或全部欄位皆為空白字串，如空行、只有逗號之行、只有空白之行；只要有任一欄位非空白即保留)，其餘列不動。記憶體只存可比對之資料：首次載入(及舊側無資料之存檔)時，新資料須先通過與 wsemi ltdtDiffByKey 相同之檢測(各列須為物件且有key欄位，key值須為非空字串或有限數字，同一檔內key不得重複)，不符則不寫入記憶體、不送出insert(壞資料不進記憶體，亦不送到下游)，檔案修正後之下一次變更視同首次載入，以insert送出全部。檔案內容變更時以key對記憶體內該檔之舊資料比對(同上檢測，不符即拋錯)，比對與轉換(converter)皆成功後才更新記憶體並送出change事件；任一步拋錯時記憶體維持舊資料(不送出change事件)，檔案修正後之下一次變更會對舊資料比對，不遺失。
  * @param {string} fd - 要監控的資料夾路徑，須為資料夾本身(本身為連結者不會開始監看，見〈select 之拒絕〉)；可尚未存在，出現後自動開始監看。路徑符合監看者固定略過之樣式者(以 '~' 結尾、'.x.swp' 等，見〈監看範圍〉)不會有任何事件，於呼叫當下同步拋 Error('invalid fd: the folder name is ignored by the watcher')
  * @param {Object} opt - 設定物件，須為一般物件(給了非一般物件，如陣列、字串、類別實例者，拋 Error('invalid opt: must be a readable object'))，只讀其自有屬性
- * @param {Array} opt.heads - 必要，CSV 檔案之欄位名稱陣列(非空陣列，各項為非空字串；CSV 檔不含標題列，以此命名各欄)；未給或不符者於呼叫當下同步拋 Error('invalid opt.heads: must be a non-empty array of non-empty strings')(訊息不含輸入值)，不建立監看。建立當下取其副本，其後改寫原陣列不影響本供給器
+ * @param {Array} opt.heads - 必要，CSV 檔案之欄位名稱陣列(非空陣列，各項為非空字串；CSV 檔不含標題列，以此命名各欄)；未給或不符者於呼叫當下同步拋 Error('invalid opt.heads: must be a non-empty array of non-empty strings')，有重複之名稱者拋 Error('invalid opt.heads: must not have duplicate names')(訊息皆不含輸入值)，不建立監看。建立當下取其副本，其後改寫原陣列不影響本供給器
  * @param {String} [opt.key='time'] - 用於比對新舊數據的 key，其值於同一檔內須為非空字串且不得重複；非非空字串者視為未給(取預設)
- * @param {Function} [opt.converter] - 轉換函數，輸入 ltdt 回傳轉換後之 ltdt(可為 async；回傳值含非原生 thenable 皆以 await 取值)，須為陣列，否則該檔視為轉換失敗，錯誤為 Error('invalid result of converter: must be an array')
+ * @param {Function} [opt.converter] - 轉換函數，輸入一個檔之全部列 ltdt 回傳轉換後之 ltdt，每次載入只呼叫一次(見〈轉換〉)(可為 async；回傳值含非原生 thenable 皆以 await 取值)，須為陣列，否則該檔視為轉換失敗，錯誤為 Error('invalid result of converter: must be an array')
  * @param {Function} [opt.onTrace=null] - 觀察回調函數，監看資料夾之 wsemi fsWatchFolder 之各事件物件原樣轉送，故事件與其 opt.onTrace 相同：於內部事件發生當下同步呼叫，傳入一個凍結之事件物件 { type, ... }，供測試以事件(而非等待時間)同步與診斷。type 為 'tick' 時為每次週期輪詢(含 watching 為是否已有 watcher、exists 為監看路徑目前是否為資料夾)；'watch' 時為 chokidar 之 watcher 剛建立；'ready' 時為 chokidar 初始掃描完成(此時各檔通常尚未載入，需要資料者直接呼叫 select())；'emit' 時為偵測到一個檔案事件(含 kind 為 add、change、unlink、addDir、unlinkDir，fp 為路徑，src 為 'watcher' 或 'timer')；'error' 時為 watcher 自身出錯；'unwatch' 時為開始關閉 watcher；'closed' 時為 watcher 已關閉；'clear' 時為 clear 被呼叫(僅首次)。回調不帶接收者呼叫，其拋錯與回傳值(含回傳 Promise 之 rejection)皆忽略，不影響偵測，預設 null
  * @returns {EventEmitter} - 具有 select 方法(async，見〈select〉)與 clear 方法的事件發射器，可監聽 change 與 error 事件
  */
@@ -109,6 +116,11 @@ function WDataSourceFromCsv(fd, opt = {}) {
         throw new Error('invalid opt.heads: must be a non-empty array of non-empty strings')
     }
 
+    //check, 重複之欄名只留得住其中一欄之值, 其餘各欄無聲消失
+    if (new Set(heads).size !== heads.length) {
+        throw new Error('invalid opt.heads: must not have duplicate names')
+    }
+
     //cs, chead, 各欄之中性欄名c0,c1,…與自組之標題列, 不直接用heads: 欄名含逗號、引號者會使各欄錯置, 名為__proto__等者會被解析器丟棄; 解析後才依序換回heads
     let cs = map(heads, (v, i) => {
         return `c${i}`
@@ -118,16 +130,72 @@ function WDataSourceFromCsv(fd, opt = {}) {
     //key
     let key = rd('key', 'time', isestr, 'a non-empty string', `'time'`)
 
-    //converter
-    let converter = rd('converter', (ltdt) => ltdt, isfun, 'a function', 'a function returning the rows as they are')
+    //converter, 未給者為null
+    let converter = rd('converter', null, isfun, 'a function', 'a function returning the rows as they are')
 
-    //getLtdtFmt, converter之回傳值(同步值、Promise、非原生thenable)一律以await取值, 不是陣列者視為該檔轉換失敗
-    let getLtdtFmt = async(ltdt) => {
-        let r = await converter(ltdt)
-        if (!isarr(r)) {
+    //getFrom, 求轉換後各列(rows)來自哪一原列之序號, 無從得知者為-1. cps為交給converter之各列, 依序同ltdt
+    //  就地修改者為同一物件; 其餘以主鍵認(數字與同值之數字字串視為相同), 須每一列各自對上不同之原列; 否則筆數相同者依位置(converter改寫主鍵者, 新主鍵可能恰為另一列之原主鍵); 再否則只取主鍵對得上者
+    let getFrom = (ltdt, cps, rows) => {
+        let kpRow = new Map(map(cps, (dt, i) => [dt, i]))
+        let byRow = map(rows, (dt) => kpRow.has(dt) ? kpRow.get(dt) : -1)
+        if (!byRow.includes(-1)) {
+            return byRow
+        }
+
+        //kpKey, kpNum, 原列之主鍵(同一檔內不重複)與其數值對序號, 數值相同者不只一列時不採用
+        let kpKey = new Map()
+        let kpNum = new Map()
+        each(ltdt, (dt, i) => {
+            kpKey.set(dt[key], i)
+            if (isnum(dt[key])) {
+                let n = Number(dt[key])
+                kpNum.set(n, kpNum.has(n) ? -1 : i)
+            }
+        })
+        let find = (dt) => {
+            let k = isobj(dt) && Object.hasOwn(dt, key) ? dt[key] : undefined
+            return (typeof k === 'number' ? kpNum : kpKey).get(k) ?? -1
+        }
+        let byKey = map(byRow, (i, j) => i === -1 ? find(rows[j]) : i)
+
+        let isOneToOne = !byKey.includes(-1) && new Set(byKey).size === byKey.length
+        let isInPlace = rows.length === ltdt.length && every(byRow, (i, j) => i === -1 || i === j)
+        if (!isOneToOne && isInPlace) {
+            return map(rows, (dt, j) => j)
+        }
+        return byKey
+    }
+
+    //convert, 轉換一個檔之全部列, 回傳{ ltdt, ltdtFmt, from }: 每次載入只呼叫converter一次, 對外送出與記憶體所存者皆取自此一結果; 交給converter者為複本, 其就地修改不影響比對. from見getFrom, 未給converter者為null
+    //  converter之回傳值(同步值、Promise、非原生thenable)一律以await取值, 不是陣列者視為該檔轉換失敗; 所存者亦為複本, converter其後再改寫所回傳之列者不影響
+    let convert = async(ltdt) => {
+        if (converter === null) {
+            return { ltdt, ltdtFmt: ltdt, from: null }
+        }
+        let cps = copyData(ltdt)
+        let givens = [...cps]
+        let rows = await converter(cps)
+        if (!isarr(rows)) {
             throw new Error('invalid result of converter: must be an array')
         }
-        return r
+        return { ltdt, ltdtFmt: copyData(rows), from: getFrom(ltdt, givens, rows) }
+    }
+
+    //pickFmt, 自一次轉換之結果v取出部分原列(rows)之轉換後之列, 依converter所回傳之順序; 不來自任何原列者(如合計列)不取
+    let pickFmt = (v, rows) => {
+        if (v.from === null) {
+            return rows
+        }
+        let ks = new Set(map(rows, (dt) => dt[key]))
+        return filter(v.ltdtFmt, (dt, j) => v.from[j] !== -1 && ks.has(v.ltdt[v.from[j]][key]))
+    }
+
+    //cleared, 是否已clear: 其後之select()一律拒絕, 已排隊之讀檔與移除不執行, 進行中之那一個於其等待結束時中斷, 不更新記憶體亦不送事件
+    let cleared = false
+    let chkCleared = () => {
+        if (cleared) {
+            throw new Error(msgCleared)
+        }
     }
 
     //ev
@@ -143,9 +211,12 @@ function WDataSourceFromCsv(fd, opt = {}) {
     }
 
     //emitChange, 送出change事件. 監聽器由evEmit逐一呼叫, 監聽器出錯(含回傳之Promise被reject)不使其餘監聽器與同次改檔之其後事件不發,
-    //  以該次作業(op)之既有管道呈現. 記憶體已於送出前更新, 送出中斷即該筆異動永不再送
+    //  以該次作業(op)之既有管道呈現. 記憶體已於送出前更新, 送出中斷即該筆異動永不再送. 送出者為複本, 監聽器改動之不影響記憶體; 監聽器於同次改檔之前一事件內clear者不再送
     let emitChange = (op, fn, msg) => {
-        evEmit(ev, 'change', [msg], {
+        if (cleared || ev.listenerCount('change') === 0) {
+            return
+        }
+        evEmit(ev, 'change', [copyData(msg)], {
             funError: (err) => {
                 reportErr(op, fn, err)
             },
@@ -166,7 +237,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         tLess = stamp()
     }
 
-    //memory, 各檔已載入之資料{ ltdt, ltdtFmt, st, t, stFirst }, 鍵為相對於監看資料夾之路徑(不同子資料夾之同名檔各自獨立), st為載入當時之檔案狀態, t為最近一次證實與磁碟相同之時刻, stFirst為首次載入時之檔案狀態
+    //memory, 各檔已載入之資料{ ltdt, ltdtFmt, from, st, t, stFirst }, 鍵為相對於監看資料夾之路徑(不同子資料夾之同名檔各自獨立), 前三者見convert, st為載入當時之檔案狀態, t為最近一次證實與磁碟相同之時刻, stFirst為首次載入時之檔案狀態
     let memory = new Map()
 
     //fails, 最近一次載入失敗之檔{ op, isRead, reason, st, t, ms, n }, 不在memory者即尚無可用資料, 在memory者停在上一份有效內容:
@@ -259,14 +330,15 @@ function WDataSourceFromCsv(fd, opt = {}) {
         //以空陣列為舊側呼叫ltdtDiffByKey, 只取其檢測, 不使用其結果
         ltdtDiffByKey([], ltdtNew, key, { withInfor: false })
 
-        //ltdtFmt
-        let ltdtFmt = await getLtdtFmt(ltdtNew)
+        //v
+        let v = await convert(ltdtNew)
+        chkCleared()
 
         //set, 要先set才能emit
-        save(fn, { ltdt: ltdtNew, ltdtFmt, st, t })
+        save(fn, { ...v, st, t })
 
         //emit
-        emitChange(op, fn, { type: 'insert', ltdt: ltdtNew, ltdtFmt })
+        emitChange(op, fn, { type: 'insert', ltdt: v.ltdt, ltdtFmt: v.ltdtFmt })
 
     }
 
@@ -275,6 +347,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
 
         //ltdtNew
         let ltdtNew = await parseText(file.c)
+        chkCleared()
         // console.log('ltdtNew', ltdtNew)
 
         //load
@@ -289,18 +362,20 @@ function WDataSourceFromCsv(fd, opt = {}) {
 
         //ltdtNew
         let ltdtNew = await parseText(file.c)
+        chkCleared()
         // console.log('ltdtNew', ltdtNew)
 
-        //ltdtOld, 記憶體無此檔(首次載入失敗, 如資料不可比對或轉換拋錯, 未進記憶體)時為undefined
-        let ltdtOld = get(memory.get(fn), 'ltdt')
+        //m, ltdtOld, 記憶體無此檔(首次載入失敗, 如資料不可比對或轉換拋錯, 未進記憶體)時為undefined
+        let m = memory.get(fn)
+        let ltdtOld = get(m, 'ltdt')
         // console.log('ltdtOld', ltdtOld)
 
         //check, 舊側無資料(含該檔尚未載入成功)視同首次載入, 先驗證新資料, 通過才更新記憶體並以insert送出全部
         if (size(ltdtOld) === 0) {
 
             //check, 已載入之檔原無資料而仍無資料者沒有差異, 不送出事件
-            if (memory.has(fn) && size(ltdtNew) === 0) {
-                save(fn, { ...memory.get(fn), st, t })
+            if (m !== undefined && size(ltdtNew) === 0) {
+                save(fn, { ...m, st, t })
                 return
             }
 
@@ -314,39 +389,25 @@ function WDataSourceFromCsv(fd, opt = {}) {
         // console.log('ltdtNew', ltdtNew)
         // console.log('r', r)
 
-        //ltdtFmt
-        let ltdtFmt = await getLtdtFmt(ltdtNew)
-        // console.log('ltdtFmt', ltdtFmt)
-
-        //轉換, 須於更新記憶體前全部完成, 轉換拋錯時記憶體同樣維持舊資料
-        let ltdtAddFmt = null
-        let ltdtDiffFmt = null
-        let ltdtDelFmt = null
-        if (size(r.add) > 0) {
-            ltdtAddFmt = await getLtdtFmt(r.add)
-        }
-        if (size(r.diff) > 0) {
-            ltdtDiffFmt = await getLtdtFmt(r.diff)
-        }
-        if (size(r.del) > 0) {
-            ltdtDelFmt = await getLtdtFmt(r.del)
-        }
+        //v, 轉換拋錯時記憶體同樣維持舊資料
+        let v = await convert(ltdtNew)
+        chkCleared()
 
         //set, 比對與轉換皆成功後才更新記憶體, 且要先set才能emit
-        save(fn, { ltdt: ltdtNew, ltdtFmt, st, t })
+        save(fn, { ...v, st, t })
         if (size(r.del) > 0) {
             less()
         }
 
-        //emit, 此處要針對不同種類數據emit, 不能用else-if
+        //emit, 此處要針對不同種類數據emit, 不能用else-if; 刪除之列已不在新資料內, 取其上一次轉換之結果
         if (size(r.add) > 0) {
-            emitChange('readSave', fn, { type: 'insert', ltdt: r.add, ltdtFmt: ltdtAddFmt })
+            emitChange('readSave', fn, { type: 'insert', ltdt: r.add, ltdtFmt: pickFmt(v, r.add) })
         }
         if (size(r.diff) > 0) {
-            emitChange('readSave', fn, { type: 'save', ltdt: r.diff, ltdtFmt: ltdtDiffFmt })
+            emitChange('readSave', fn, { type: 'save', ltdt: r.diff, ltdtFmt: pickFmt(v, r.diff) })
         }
         if (size(r.del) > 0) {
-            emitChange('readSave', fn, { type: 'del', ltdt: r.del, ltdtFmt: ltdtDelFmt })
+            emitChange('readSave', fn, { type: 'del', ltdt: r.del, ltdtFmt: pickFmt(m, r.del) })
         }
 
         // return ltdtNew
@@ -354,6 +415,11 @@ function WDataSourceFromCsv(fd, opt = {}) {
 
     //remove
     let remove = async (fn) => {
+
+        //check, 排隊期間已clear
+        if (cleared) {
+            return
+        }
 
         //檔案已刪除, 不再視為未載入
         if (memory.has(fn) || fails.has(fn)) {
@@ -384,8 +450,11 @@ function WDataSourceFromCsv(fd, opt = {}) {
         return path.relative(path.resolve(fd), path.resolve(fp))
     }
 
-    //fail, 記錄一個檔案之載入失敗並通報, 須先記錄再通報, st為其狀態(讀取類失敗者為null), t為讀取之時刻; 與該檔前一次失敗之原因相同者不重複通報, 內容類之失敗(檢測、比對、轉換)另須檔案未變
+    //fail, 記錄一個檔案之載入失敗並通報, 須先記錄再通報, st為其狀態(讀取類失敗者為null), t為讀取之時刻; 與該檔前一次失敗之原因相同者不重複通報, 內容類之失敗(檢測、比對、轉換)另須檔案未變; clear之後者(含因clear而中斷者)不通報
     let fail = (op, fn, err, st, t) => {
+        if (cleared) {
+            return
+        }
         let isRead = st === null
         let { msg, code } = getErrText(err)
         let reason = `${msg}|${code}`
@@ -401,13 +470,16 @@ function WDataSourceFromCsv(fd, opt = {}) {
     //pmq
     let pmq = pmQueue(1) //同時處理1個
 
-    //waiters, 等待中之select()之檢查函數, 所等之狀態可能改變時由wake逐一重新檢查
+    //waiters, 等待中之select()之檢查函數, 所等之狀態可能改變時由wake逐一重新檢查, isTick為是否由週期輪詢而來(見until)
     let waiters = new Set()
-    let wake = () => {
+    let wake = (isTick = false) => {
         for (let chk of waiters) {
-            chk()
+            chk(isTick)
         }
     }
+
+    //rests, 等待中之各次select()尚未結束之讀檔作業, 作業結束時逐一移除: 等待者只看剩餘筆數, 不於每一筆結束時重查全部, 否則其成本隨檔數之平方成長
+    let rests = new Set()
 
     //selects, 進行中之各次select()之狀態(見check)
     let selects = new Set()
@@ -523,6 +595,9 @@ function WDataSourceFromCsv(fd, opt = {}) {
             waits.delete(v.fn)
         }
         jobs.delete(v)
+        for (let rest of rests) {
+            rest.delete(v)
+        }
         wake()
     }
 
@@ -594,8 +669,8 @@ function WDataSourceFromCsv(fd, opt = {}) {
     let runRead = async (v) => {
         v.inq = false
 
-        //check, 等待期間該檔已移除而取消
-        if (!jobs.has(v)) {
+        //check, 等待期間該檔已移除而取消, 或已clear
+        if (cleared || !jobs.has(v)) {
             return
         }
 
@@ -660,25 +735,17 @@ function WDataSourceFromCsv(fd, opt = {}) {
     let scan = 'wait'
     let tScan = performance.now()
 
-    //cleared, 是否已clear, 其後之select()一律拒絕
-    let cleared = false
-    let chkCleared = () => {
-        if (cleared) {
-            throw new Error(msgCleared)
-        }
-    }
-
-    //until, 等isDone()成立或clear
+    //until, 等isDone(isTick)成立或clear, isTick為是否由週期輪詢(每100毫秒)而來, 供耗時之檢查只於其時才做
     let until = (isDone) => {
         return new Promise((resolve) => {
-            let chk = () => {
-                if (cleared || isDone()) {
+            let chk = (isTick) => {
+                if (cleared || isDone(isTick)) {
                     waiters.delete(chk)
                     resolve()
                 }
             }
             waiters.add(chk)
-            chk()
+            chk(false)
         })
     }
 
@@ -697,7 +764,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         if (e.type === 'tick') {
             onTick(e.exists)
         }
-        wake()
+        wake(e.type === 'tick')
         return funTrace !== null ? funTrace(e) : undefined
     }
 
@@ -729,7 +796,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         }
     })
 
-    //getRows, 取全部檔案之資料列. 逐列加入, 不以展開傳入(列數過多時超出引數上限)
+    //getRows, 取全部檔案之資料列之複本, 使用端改動之不影響記憶體. 逐列加入, 不以展開傳入(列數過多時超出引數上限)
     let getRows = () => {
         let allData = []
         for (let [, r] of memory.entries()) {
@@ -738,7 +805,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
             }
         }
         // console.log('select', allData)
-        return allData
+        return copyData(allData)
     }
 
     //forget, 移除不在列舉結果內之已知檔, t為列舉開始之時刻: 其尚未開始讀之作業一併取消, 列舉開始後才又被要求者除外(可能為列舉之後再新增者)
@@ -940,22 +1007,27 @@ function WDataSourceFromCsv(fd, opt = {}) {
                 return r.rows
             }
 
-            //等各檔讀完, 逐檔計算等其寫完之時間
+            //rest, 尚未結束之作業, 結束者由done移除
+            let rest = new Set(filter(r.vs, (v) => jobs.has(v)))
+
+            //等各檔讀完, 逐檔計算等其寫完之時間, 只於週期輪詢時計算
             let isOver = () => {
-                return some(r.vs, (v) => {
-                    return jobs.has(v) && isWatched(v) && getMs(v) - (c.kpMs.get(v) || 0) >= msWaitMax
+                return some([...rest], (v) => {
+                    return isWatched(v) && getMs(v) - (c.kpMs.get(v) || 0) >= msWaitMax
                 })
             }
-            await until(() => !some(r.vs, (v) => jobs.has(v)) || isOver())
+            rests.add(rest)
+            await until((isTick) => rest.size === 0 || (isTick && isOver()))
+            rests.delete(rest)
             chkCleared()
-            if (isOver()) {
+            if (rest.size > 0) {
                 throw new Error(msgLoad)
             }
 
         }
     }
 
-    //clear, 等待中與其後之select()一律拒絕: 其時之核對未必完成, 回傳即可能缺列
+    //clear, 等待中與其後之select()一律拒絕: 其時之核對未必完成, 回傳即可能缺列; 已排隊之作業與進行中之作業見cleared
     let clear = () => {
         cleared = true
         watcher.clear()

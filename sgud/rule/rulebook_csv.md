@@ -13,6 +13,7 @@
 
 - 來源:2026-12-22 ds1055 修正輪 P5;dspec〈輸入參數之檢測機制〉V19/V20.
 - 規則:`opt.heads` 決定 CSV 檔之欄位口徑(CSV 檔不含標題列),未給或不符(非陣列、空陣列、含非字串、含空字串、含孔洞之稀疏陣列、`opt` 非可讀之物件)者,於呼叫當下**同步**拋 `Error('invalid opt.heads: must be a non-empty array of non-empty strings')`(`opt` 非可讀物件時為 wsemi 之 `invalid opt: must be a readable object`),訊息不帶輸入值,不建立監看;建立當下取其副本,其後改寫原陣列不影響本供給器.
+- 規則(不得重複,2026-12-29 dy1783,外審 E3):有兩項相同者於呼叫當下拋 `invalid opt.heads: must not have duplicate names`.改前只留得住最後一欄之值,其餘各欄無聲消失.名稱不列入訊息.
 - 規則(各欄之對應,2026-12-24 ds1533):解析時不以 `heads` 為標題列,改用中性欄名 `c0,c1,…`(`cs`、`chead`),解析後由 `toHeads` 對**每一列**依序換回:每個 `heads[i]` 取自有欄位 `c<i>`,該列缺少者為空字串,以 `setOwnKey` 寫入.原因:欄名含逗號者直接組成標題列會使各欄錯置,名為 `__proto__` 者會被解析器丟棄,以 lodash 路徑取值者會把含點之欄名解讀成路徑,只看第 1 列之欄數者其餘列缺欄.
 - 規則(超出 `heads` 之欄,2026-12-25):解析器命名為 `_<序號>`;**以整份檔案判定**,各列(空列剔除後)該欄皆為空字串或只有空白者(列尾之逗號)不輸出,任一列有值者照留(`extras`),不丟棄資料.照留之欄若目標端不儲存,`by-orm` 每輪判為有差異而以 `failed to save: some rows in the target are unchanged` 報錯,處置為補進 `heads` 或以 `converter` 去除(JSDoc、README 註明).某欄由整份空白變為有值或相反時,該檔全部之列皆判為有異動而送出一次(README 註明).
 - 規則(檔首 BOM,2026-12-24 ds1533):接上標題列之前去除檔首恰一個 U+FEFF(內文者不動),否則成為第一列第一欄(通常為主鍵)之一部分.
@@ -26,7 +27,7 @@
 - 來源:2026-12-24 ds1533(原只輸出至 console,上層收不到).
 - 規則:載入、檢測、比對、轉換之失敗與 `change` 監聽器出錯皆走 `reportErr(op, fn, err)`:有 `error` 監聽器者經 `evEmit` 發 `error`,引數為 `(原錯誤, { op, fn })`(`op` 為 `readInsert`、`readSave`、`remove`;`fn` 為相對於監看資料夾之路徑);沒有監聽器者 `console.log('<op> catch', …)`,錯誤經 `maskDiagErr`.失敗之登記先於通報.**同一檔同一原因不重複通報**(2026-12-25,`fail`):訊息與 `code` 皆與該檔前一次失敗相同者不再通報,內容類之失敗(檢測、比對、轉換)另須檔案狀態未變;載入成功後再失敗者照常通報.監看器自身之錯誤不在此列(見 `opt.onTrace` 之 `error`).
 - 規則(拋出值不可信,2026-12-25):使用端之 `converter` 可拋出任何值(讀取 `code` 即拋錯之物件、`Symbol`、已撤銷之 Proxy).`fail` 取訊息與 `code` 一律經 `getErrText`(`src/_syncKit.mjs`,與 `getErrFields` 共用),不自行讀取;`runRead` 以 `finally` 結束作業.否則記錄失敗時自己拋錯,作業不結束,等待中之 `select()` 永不落定.盤點:`git grep --untracked -nE "\.code\b|err\.message|String\(err" -- src`,去註解列後命中 2 處(`getErrText`;`_csvKit.mjs` 之 `isMissing`,只收檔案系統之錯誤).
-- 規則(`converter` 之回傳值,2026-12-25):須為陣列,由 `getLtdtFmt` 檢查(載入與變更時之全部列、新增、修改、刪除之列各次皆經之),否則該檔以 `invalid result of converter: must be an array` 視為轉換失敗(內容類),不進記憶體、不送事件.
+- 規則(`converter` 之回傳值,2026-12-25):須為陣列,由 `convert` 檢查(每次載入一次,R-CSV-CONVERT-01),否則該檔以 `invalid result of converter: must be an array` 視為轉換失敗(內容類),不進記憶體、不送事件.
 - 跨檔主鍵重複不另檢查,由 `by-orm` 之比對拋錯而可見(JSDoc 註明).
 - 站點全集(盤點指令:`git grep --untracked -nE "reportErr\(|console\." -- src/WDataSourceFromCsv.mjs`;去註解列後):`reportErr` 呼叫 2 處(`emitChange` 之 `funError`、`fail`;後者由 `runRead` 之 `catch` 呼叫),`console.log` 只在 `reportErr` 內.
 - 測試:`test/sfcsv_data.test.mjs`(`describe('errors')`:有／無監聽器 × 載入、比對、轉換、監聽器、三種不可信之拋出值;`describe('a converter not returning an array')`)、`test/sfcsv_listener.test.mjs`.指令:`npm test`.
@@ -71,7 +72,7 @@
   7. **任何一層列舉或取狀態失敗即拒絕,不移除任何檔**:列舉不到不等於已刪除.含無權之子資料夾、目標不存在之連結、占用.
   8. **拒絕之固定訊息**(不含路徑;有系統錯誤碼者設於 `code`):路徑不是既有資料夾者(含初次掃描後才消失)`failed to select: the watched path is not an existing folder`;`clear()` 之後 `failed to select: the source is cleared`;其餘 `failed to select: some csv files are not loaded`(有檔案尚無可用資料、讀不到現況、規則 5、7、寫入中逾時〔R-CSV-STABLE-01〕).
   9. 一次呼叫內,其後已試過而失敗之檔不再試(以呼叫當時之失敗序號 `n0` 判定):讀取類失敗與尚無可用資料者拒絕;曾載入成功而內容改壞者視為已確認,回其上一份有效內容.
-  10. **`clear()`**:等待中與其後之呼叫一律拒絕,不回傳最後之資料.關閉途中之核對未必完成,回傳即可能缺列而使下游刪除;需要最後之資料者於其前呼叫.列舉途中呼叫者,其餘檔案之內容不再讀取(`onFile` 先判 `cleared`,2026-12-25):讀取為同步,檔多或檔大時會占住事件迴圈,而其結果不使用.
+  10. **`clear()`**:等待中與其後之呼叫一律拒絕,不回傳最後之資料.關閉途中之核對未必完成,回傳即可能缺列而使下游刪除;需要最後之資料者於其前呼叫.列舉途中呼叫者,其餘檔案之內容不再讀取(`onFile` 先判 `cleared`,2026-12-25):讀取為同步,檔多或檔大時會占住事件迴圈,而其結果不使用.讀檔、轉換與事件之處置見 R-CSV-CLEAR-01.
   11. **監看資料夾之名稱**符合監看者固定略過之樣式者,建立時同步拋 `invalid fd: the folder name is ignored by the watcher`(`isIgnored`,於 `fsWatchFolder` 之前):監看者對它不發任何檔案事件.判定與監看者相同:未轉為絕對路徑之整個路徑,保留結尾之斜線(故 `data~/` 不在此列).
   12. `ino` 不列入狀態比對:三個時刻已足以分辨(改名搬入者 ctime 為搬入當下),而部分網路磁碟之 `ino` 每次不同,列入即永遠拒絕.
   13. 等待期間以它為來源之 `by-orm` 只發 `warn`(R-SYNC-LOCK-01),不發 `error`.
@@ -134,5 +135,5 @@
   1. `runRead` 於**輪到執行時**(不是收到事件時)判定:作業為 `readInsert` 而記憶體已有該檔者改走 `readSave`,失敗時 `error` 事件之 `op` 亦為 `readSave`.佇列內其前之作業可能正是該檔之載入或移除,收到當下判定會判錯.
   2. 檔案狀態與載入當時相同者不重讀(`take`);不同者重讀並比對,內容未變者不送任何事件、不報錯;原無資料列而仍無者同(`readSave` 於舊側無資料時不經比對,須另行判定,否則送出空的 `insert`).首次載入之空檔照送一次.
   3. 移走期間被刪除之檔沒有 `unlink`,由下一次 `select()` 之核對移除並送出 `del`(R-CSV-SELECT-01);只聽事件者不會得知.
-- 站點:`src/WDataSourceFromCsv.mjs` 之 `runRead`、`take`、`readSave`(盤點指令:`git grep --untracked -nE "memory\.has\(" -- src`;2026-12-25 命中 5 處:`readSave`、`runRead` 各 1,`remove` 2,`check` 1〔取從未載入之檔,與本條無關〕).
+- 站點:`src/WDataSourceFromCsv.mjs` 之 `runRead`、`take`、`readSave`(盤點指令:`git grep --untracked -nE "memory\.has\(" -- src`;2026-12-29 命中 5 處:`runRead` 1,`remove` 2,`check` 2〔取從未載入之檔,與本條無關〕;`readSave` 改以 `memory.get` 取一次).
 - 測試:`test/sfcsv_data.test.mjs`(`describe('a loaded file added again')`)、`test/sfcsv_disk.test.mjs`.指令:`npm test`.

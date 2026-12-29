@@ -1,4 +1,3 @@
-import get from 'lodash-es/get.js'
 import size from 'lodash-es/size.js'
 import isEqual from 'lodash-es/isEqual.js'
 import isbol from 'wsemi/src/isbol.mjs'
@@ -6,15 +5,11 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
-import { getSrLog, getErrFields, callUserFun, chkSrcFiles, ensureFolder, readHashCache, diffHashs, secSince } from './_syncKit.mjs'
+import { getSrLog, getErrFields, callUserFun, copyData, chkSrcFiles, ensureFolder, resolveFolders, readHashCache, diffHashs, secSince } from './_syncKit.mjs'
 
 
 //own, 內部參數, 由WDataSyncer給予之狀態資料夾登記函數, 單獨呼叫本函數者不登記
 let syncByNTo1 = async (opt = {}, { own = () => {} } = {}) => {
-
-    //params
-    let funGetVfpsSrc = get(opt, 'funGetVfpsSrc')
-    let funProc = get(opt, 'funProc')
 
     //srLogInfo, srLogError
     let { srLogInfo, srLogError } = getSrLog(opt)
@@ -38,6 +33,10 @@ let syncByNTo1 = async (opt = {}, { own = () => {} } = {}) => {
         //rd, 讀取opt: 只讀opt自有屬性; 寫入之資料夾與決定是否刪除者, 給了而無效(含純空白)即拒絕(不改用預設), 全部檢測先於建立資料夾, 由下方catch記錄
         let rd = getOptReader('w-data-syncer syncByNTo1', opt)
 
+        //使用端函數, 讀不到者(如存取器拋錯)拋錯而不當成未給
+        let funGetVfpsSrc = rd.strictRaw('funGetVfpsSrc')
+        let funProc = rd.strictRaw('funProc')
+
         //fdFromStorageTempHash, 來源端檔案hash暫存區
         let fdFromStorageTempHash = rd.strictPath('fdFromStorageTempHash', './_fromStorageTempHash', { nonBlank: true })
 
@@ -46,6 +45,9 @@ let syncByNTo1 = async (opt = {}, { own = () => {} } = {}) => {
 
         //資料夾建立失敗(路徑為檔案、懸空連結、上層無法建立、無權限等)即以固定訊息中止本輪, 不續行呼叫使用端函數, 由下方catch記錄(系統錯誤碼設於code)
         ensureFolder(fdFromStorageTempHash, 'failed to create fdFromStorageTempHash')
+
+        //resolveFolders, 其後只用解析連結後之位置
+        ;({ fdFromStorageTempHash } = resolveFolders({ fdFromStorageTempHash }))
 
         //own, 登記狀態資料夾, 已由他同步器使用者拋錯
         own([fdFromStorageTempHash])
@@ -99,7 +101,8 @@ let syncByNTo1 = async (opt = {}, { own = () => {} } = {}) => {
         srLogInfo({ event: `proc-modify-call-funProc`, msg: 'start...' })
 
         //funProc, 經callUserFun呼叫: 同步回傳值、Promise、thenable、同步拋錯、非同步拒絕皆同一處置(記錄錯誤事件, 各檔於快取內留為未完成而於下一輪重做)
-        await callUserFun('funProc', funProc, r)
+        //  交給複本: 使用端以就地取出之方式逐一處理各清單者(如shift、splice), 其後之事件仍須列出全部檔案
+        await callUserFun('funProc', funProc, copyData(r))
             .then(() => {
                 bDone = true
             })

@@ -121,6 +121,9 @@ describe('sfcsv_heads', function() {
         let H = 'invalid opt.heads: must be a non-empty array of non-empty strings'
         let O = 'invalid opt: must be a readable object'
 
+        //D, 同名之欄後者會蓋掉前者之值, 故建立時即拒絕
+        let D = 'invalid opt.heads: must not have duplicate names'
+
         let sparse = new Array(2)
         sparse[1] = 'time'
 
@@ -150,6 +153,9 @@ describe('sfcsv_heads', function() {
             ['heads with a nested array', () => ({ heads: [['time']] }), H],
             ['heads with an object', () => ({ heads: [{}] }), H],
             ['heads with a hole', () => ({ heads: sparse }), H],
+            ['heads with the same name twice', () => ({ heads: ['time', 'value', 'time'] }), D],
+            ['heads with the name __proto__ twice', () => ({ heads: ['__proto__', '__proto__'] }), D],
+            ['heads with the same name twice and an empty string', () => ({ heads: ['time', 'time', ''] }), H],
             ['heads whose getter throws', () => {
                 return {
                     get heads() {

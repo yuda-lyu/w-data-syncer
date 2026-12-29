@@ -13,6 +13,8 @@
 | `rulebook_storage.md` | 下載歷史名稱、檔案函數之結果、儲存區 hash、列舉層數、快取讀取與相容、處理中快取、資料夾互斥 | R-BUF-HIST-01、R-BUF-HIST-02、R-FSRESULT-01、R-STORAGEHASH-01、R-FSLEVEL-01、R-CACHE-READ-01、R-READFAIL-01、R-CACHE-COMPAT-01、R-CACHE-UNDONE-01、R-FD-SEPARATE-01、R-FD-OWNER-01 |
 | `rulebook_csv.md` | 空列、`opt.heads`、錯誤出口、`select()` 逐檔確認、讀取穩定與重試 | R-CSV-BLANKROW-01、R-CSV-HEADS-01、R-CSV-ERROR-01、R-CSV-SELECT-01、R-CSV-STABLE-01、R-CSV-RETRY-01、R-CSV-READD-01 |
 | `rulebook_callback.md` | 對外事件派發、使用端回呼、opt 讀取、srLog | R-EVEMIT-01、R-USERFUN-01、R-OPT-READ-01、R-SRLOG-01 |
+| `rulebook_data.md` | 連結資料夾之解析、清除後不再執行、交給使用端之複本、清單各項之檢查 | R-FD-LINK-01、R-SYNCER-CLEAR-01、R-DATA-COPY-01、R-SRC-ITEM-01 |
+| `rulebook_csv_convert.md` | CSV 來源之 `converter` 只呼叫一次、清除、等待多檔 | R-CSV-CONVERT-01、R-CSV-CLEAR-01、R-CSV-WAIT-01 |
 
 ## R-TRACE-01 計時器相關函數提供觀察回調 `opt.onTrace`
 

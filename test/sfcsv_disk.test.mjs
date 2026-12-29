@@ -1176,9 +1176,8 @@ describe('sfcsv_disk', function() {
                 await assert.rejects(guard(pm, 'select()'), { message: msgCleared })
             }
 
-            //其後載入完成亦不寫入
+            //其後該檔之轉換結束亦不寫入
             hold.open('b1')
-            await s.loaded('b1')
             await new Promise((resolve) => setImmediate(resolve))
             assert.deepEqual([t.keys(), t.calls, unhandled], [['a1', 'b1', 'c1'], { select: 0, insert: [], save: [], del: [] }, []])
         })

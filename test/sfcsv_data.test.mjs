@@ -382,7 +382,7 @@ describe('sfcsv_data', function() {
             await assert.rejects(sel(s), { message: msgCleared })
         })
 
-        it('[R] should reject after clear() when a file is still being loaded, and also once all are loaded', async function() {
+        it('[R] should reject after clear() when a file is still being loaded, and also once that loading has ended', async function() {
             let hold = createHold()
             hold.arm('b1')
             let s = mk({ 'a.csv': rowsA, 'b.csv': 'b1,1\n' }, { converter: hold.converter })
@@ -393,10 +393,12 @@ describe('sfcsv_data', function() {
             s.om.clear()
             await assert.rejects(pm, { message: msgCleared })
             await assert.rejects(sel(s), { message: msgCleared })
+
+            //其後該檔之轉換結束, 不更新資料亦不送事件(R-CSV-CLEAR-01)
             hold.open('b1')
-            await s.loaded('a1')
-            await s.loaded('b1')
+            await new Promise((resolve) => setImmediate(resolve))
             await assert.rejects(sel(s), { message: msgCleared })
+            assert.deepEqual([s.changes().filter(([, ltdt]) => ltdt[0].id === 'b1'), s.errors()], [[], []])
         })
 
         it('[R] should reject after clear() when all files are loaded, already in the insert listener of the last one', async function() {
@@ -652,28 +654,19 @@ describe('sfcsv_data', function() {
             })
         }
 
-        //nth, 變更時converter依序用於全部列、新增、修改、刪除之列, 任一次皆須為陣列
-        for (let nth of [1, 2, 3, 4]) {
-            it(`[R] should keep the last valid content and send nothing when a loaded file is changed (call ${nth})`, async function() {
-                let num = null
-                let s = mk({ 'a.csv': 'a1,1\na2,1\n' }, {
-                    converter: (ltdt) => {
-                        if (num !== null) {
-                            num++
-                        }
-                        return num === nth ? null : ltdt
-                    }
-                })
-                assert.deepEqual(await sel(s), ['a1=1', 'a2=1'])
-                num = 0
-                s.write('a.csv', 'a1,2\na3,1\n')
-                assert.deepEqual(await sel(s), ['a1=1', 'a2=1'])
-                assert.deepEqual(s.errors().map((e) => [e.err.message, e.info]), [[msg, { op: 'readSave', fn: 'a.csv' }]])
-                assert.equal(s.changes().length, 1)
-                assert.deepEqual(await sel(s), ['a1=2', 'a3=1'])
-                assert.deepEqual(s.changes().slice(1), [['insert', [{ id: 'a3', v: '1' }]], ['save', [{ id: 'a1', v: '2' }]], ['del', [{ id: 'a2', v: '1' }]]])
-            })
-        }
+        it('[R] should keep the last valid content and send nothing when a loaded file is changed', async function() {
+            let isBad = false
+            let s = mk({ 'a.csv': 'a1,1\na2,1\n' }, { converter: (ltdt) => isBad ? null : ltdt })
+            assert.deepEqual(await sel(s), ['a1=1', 'a2=1'])
+            isBad = true
+            s.write('a.csv', 'a1,2\na3,1\n')
+            assert.deepEqual(await sel(s), ['a1=1', 'a2=1'])
+            assert.deepEqual(s.errors().map((e) => [e.err.message, e.info]), [[msg, { op: 'readSave', fn: 'a.csv' }]])
+            assert.equal(s.changes().length, 1)
+            isBad = false
+            assert.deepEqual(await sel(s), ['a1=2', 'a3=1'])
+            assert.deepEqual(s.changes().slice(1), [['insert', [{ id: 'a3', v: '1' }]], ['save', [{ id: 'a1', v: '2' }]], ['del', [{ id: 'a2', v: '1' }]]])
+        })
 
     })
 

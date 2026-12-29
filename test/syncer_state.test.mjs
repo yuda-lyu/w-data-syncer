@@ -229,9 +229,9 @@ describe('syncer_state', function() {
         it('[R] should only log a history folder that cannot be deleted', async function() {
             let ori = fs.rmSync
             let hit = 0
-            fs.mkdirSync('./hists/00000000000000000000', { recursive: true })
+            fs.mkdirSync('./hists/20000101000000000000', { recursive: true })
             mock.method(fs, 'rmSync', function(...args) {
-                if (String(args[0]).includes('00000000000000000000')) {
+                if (String(args[0]).includes('20000101000000000000')) {
                     hit++
                     throw Object.assign(new Error('EPERM: denied'), { code: 'EPERM' })
                 }
@@ -239,7 +239,7 @@ describe('syncer_state', function() {
             })
             let { log, errors, dones } = await runRounds('by-buffer', mkBuffer().opt)
             assert.equal(hit > 0, true)
-            assert.deepEqual(log.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name: '00000000000000000000', msg: 'failed to delete history folder', code: 'EPERM' }])
+            assert.deepEqual(log.errors, [{ event: 'proc-numKeep-fromStorageTempHists', name: '20000101000000000000', msg: 'failed to delete history folder', code: 'EPERM' }])
             assert.deepEqual([errors, dones[0].ok], [[], true])
         })
 

@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import cloneDeepWith from 'lodash-es/cloneDeepWith.js'
 import get from 'lodash-es/get.js'
 import size from 'lodash-es/size.js'
 import isEqual from 'lodash-es/isEqual.js'
@@ -7,6 +8,9 @@ import groupBy from 'lodash-es/groupBy.js'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
@@ -20,19 +24,19 @@ import ltdtDiffByKey from 'wsemi/src/ltdtDiffByKey.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 
 
-//本檔為套件內部共用(不對外匯出, 不屬公開函數): 各同步函數之日誌包裝與錯誤紀錄欄位、使用端回呼之安全呼叫、來源清單與工作資料夾之檢查、狀態資料夾之持有、資料夾建立與JSON檔讀寫、hash快取之讀取、比對與寫入之單一實作
+//本檔為套件內部共用(不對外匯出, 不屬公開函數): 各同步函數之日誌包裝與錯誤紀錄欄位、使用端回呼之安全呼叫、交給使用端之資料之複製、來源清單與工作資料夾之檢查、連結之解析、狀態資料夾之持有、資料夾建立與JSON檔讀寫、hash快取之讀取、比對與寫入之單一實作
 
 
 /**
  * 取得log器之info與error函數
- * srLog未給或其info、error非函數者該項為空函數; 呼叫時才經srLog取用(保留接收者, 不於本函數取出後脫離srLog呼叫)
+ * srLog未給(只讀opt之自有屬性)或其info、error非函數者該項為空函數; 呼叫時才經srLog取用(保留接收者, 不於本函數取出後脫離srLog呼叫)
  * srLog之同步拋錯與回傳之Promise被reject皆忽略: 紀錄失敗不得中斷同步, 亦不得使同步器之鎖留住
  * @private
  * @param {Object} opt - 設定物件，讀取其srLog(需提供info、error函數)
  * @returns {Object} 回傳{ srLogInfo, srLogError }
  */
 function getSrLog(opt) {
-    let srLog = get(opt, 'srLog', null)
+    let srLog = getOptReader('w-data-syncer', opt).read('srLog')
     let pick = (name) => {
         if (isfun(get(srLog, name, null))) {
             return (...args) => {
@@ -64,6 +68,19 @@ function callUserFun(name, fun, ...args) {
     }
     return new Promise((resolve) => {
         resolve(fun(...args))
+    })
+}
+
+
+/**
+ * 複製交給使用端之資料：陣列與一般物件逐層複製，其餘之值(Date、類別實例、函數等)沿用原參照；使用端就地改動所收之陣列或列時，套件自己之判斷、其後之事件與記憶體內之資料皆不受影響
+ * @private
+ * @param {*} data - 要交給使用端之資料
+ * @returns {*} 回傳複本
+ */
+function copyData(data) {
+    return cloneDeepWith(data, (v) => {
+        return isarr(v) || isPlainObj(v) ? undefined : v
     })
 }
 
@@ -127,7 +144,22 @@ function isLogged(err) {
 
 
 /**
- * 檢查來源檔案清單：須為陣列；清單為空而目標端已有舊資料者，未明確允許即拋錯
+ * 檢查清單之各項須為物件，以索引逐一檢查：陣列之洞(稀疏陣列之空位)會被逐項處理之函數跳過，使該清單被當成較短或空的，故與null同樣拋錯
+ * @private
+ * @param {Array} rows - 使用端所給之清單
+ * @param {String} name - 訊息內該清單之名稱
+ */
+function chkItems(rows, name) {
+    for (let i = 0; i < rows.length; i++) {
+        if (!isobj(rows[i])) {
+            throw new Error(`invalid ${name}[${i}]: must be an object`)
+        }
+    }
+}
+
+
+/**
+ * 檢查來源檔案清單：須為陣列，各項須為物件且有path；清單為空而目標端已有舊資料者，未明確允許即拋錯
  * 未掛載之掛載點、離線之網路磁碟機、寫錯之資料夾都會列出空清單，與來源真的清空無法分辨，故預設不依空清單刪除
  * 新增之回呼確實以失敗結束者(只有逐檔處理之by-1to1記為此種)不算舊資料，其刪除只為清除可能已寫出之部分；處理中斷、處理後快取未寫成或整批處理失敗(by-nto1)者，其檔案可能已完整寫出，仍算舊資料
  * @private
@@ -139,6 +171,12 @@ function chkSrcFiles(vfps, hashsOld, allowEmptySource) {
     if (!isarr(vfps)) {
         throw new Error('invalid funGetVfpsSrc result: must be an array')
     }
+    chkItems(vfps, 'funGetVfpsSrc result')
+    vfps.forEach((v, i) => {
+        if (!isestr(v.path)) {
+            throw new Error(`invalid funGetVfpsSrc result[${i}].path: must be a non-empty string`)
+        }
+    })
     let hasOld = hashsOld.some((v) => {
         return parseHash(get(v, 'hash')).mark !== markFail
     })
@@ -169,7 +207,7 @@ function chkFoldersSeparate(kpFd) {
 }
 
 
-//kpOwner, 本行程內各狀態資料夾(實際路徑)之持有者
+//kpOwner, 本行程內各狀態資料夾(實際路徑)之持有者; 為模組內之變數, 同一行程載入兩份本套件(如src與dist)者各有一份, 彼此不知
 let kpOwner = new Map()
 
 
@@ -229,6 +267,27 @@ function genFolderOwner() {
  */
 function ensureFolder(fd, msg) {
     chkFsResult(fsCreateFolder(fd, { followLink: true }), msg)
+}
+
+
+/**
+ * 將本身為連結(符號連結、junction)之資料夾換成其實際位置，供該輪全程使用：部分檔案函數不接受連結，或對連結只複製而不刪除多出之檔；一輪之中連結改指他處者亦不影響該輪。須於各資料夾皆已存在之後呼叫
+ * @private
+ * @param {Object} kpFd - 選項鍵名對資料夾路徑之物件
+ * @returns {Object} 回傳新物件，不是連結者維持原寫法(傳給使用端之路徑因而與所給者一致)；連結之實際位置取不到者拋錯，訊息不帶路徑
+ */
+function resolveFolders(kpFd) {
+    let r = {}
+    for (let [name, fd] of Object.entries(kpFd)) {
+        r[name] = fd
+        if (chkFsResult(fsGetEntryKind(fd), `failed to create ${name}`) === 'link') {
+            r[name] = fsRealPath(fd)
+            if (r[name] === null) {
+                throw new Error(`invalid opt.${name}: must be a path whose real location can be read`)
+            }
+        }
+    }
+    return r
 }
 
 
@@ -435,4 +494,4 @@ function secSince(ts) {
 }
 
 
-export { getSrLog, getErrText, getErrFields, markLogged, isLogged, callUserFun, chkSrcFiles, chkFoldersSeparate, genFolderOwner, ensureFolder, readHashCache, writeJsonFile, diffHashs, genSameTargets, secSince }
+export { getSrLog, getErrText, getErrFields, markLogged, isLogged, callUserFun, copyData, chkItems, chkSrcFiles, chkFoldersSeparate, genFolderOwner, ensureFolder, resolveFolders, readHashCache, writeJsonFile, diffHashs, genSameTargets, secSince }

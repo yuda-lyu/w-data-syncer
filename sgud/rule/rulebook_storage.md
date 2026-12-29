@@ -5,11 +5,11 @@
 ## R-BUF-HIST-01 `by-buffer` 之下載歷史名稱每輪唯一,且字典序等於輪序
 
 - 規則:`syncByBuffer` 每輪之歷史資料夾(`fdFromStorageTempHists/<名>`)與完成狀態檔(`fdFromStorageTempHistStates/<名>`)共用一個名稱,名稱須①每輪唯一(不因同一秒或同一毫秒內多輪而撞名、共用資料夾);②依字典序排序恆等於產生順序(`numKeep` 淘汰最舊者、同名檔取最新版皆依 `sortBy(name)`);③不沿用任何現存之歷史資料夾名或完成狀態檔名.實作:`src/syncByBuffer.mjs` 之 `genHistName`——20 碼數字,17 碼毫秒時間戳(wsemi `nowms2strp`)+3 碼序號;序號取「同一毫秒內已用最大序號(取自歷史資料夾與完成狀態檔兩處之名稱)加 1」,不回收已刪除者;同一毫秒內用盡 1000 個序號時該輪拋錯 `too many rounds within the same millisecond`,不沿用名稱.對外行為變化記於 README〈Breaking changes〉.
-- 配對清理(2026-10-31 改為名稱集合比對):每輪完成後,以名稱集合逐一對應歷史資料夾與完成狀態檔——無完成狀態檔之資料夾(下載未完成)與無資料夾之完成狀態檔皆刪除,不依兩者數量差判斷(舊制以 `n < nn`、`n > nn` 判斷,數量相同而集合不同時不清理,未完成資料夾之檔案進入儲存區;數量不同時只清一側,且 `numKeep` 以清理前之資料夾數計,完整之輪被提早淘汰);其後 `numKeep` 只計完整之輪(`n` 取清理後).對外行為變化記於 README〈Breaking changes〉.
+- 配對清理(2026-10-31 改為名稱集合比對;2026-12-29 起只計名稱為歷史名稱者,R-BUF-HIST-02 規則 4):每輪完成後,以名稱集合逐一對應歷史資料夾與完成狀態檔——無完成狀態檔之資料夾(下載未完成)與無資料夾之完成狀態檔皆刪除,不依兩者數量差判斷(舊制以 `n < nn`、`n > nn` 判斷,數量相同而集合不同時不清理,未完成資料夾之檔案進入儲存區;數量不同時只清一側,且 `numKeep` 以清理前之資料夾數計,完整之輪被提早淘汰);其後 `numKeep` 只計完整之輪(`n` 取清理後).對外行為變化記於 README〈Breaking changes〉.
 - 紀錄(2026-12-24 ds1533):`proc-numKeep-fromStorageTempHists` 之完成紀錄,`numBefore` 為清理後之完整輪數,`numEvicted` 為淘汰輪數,`numAfter` 為保留輪數(`numBefore - numEvicted`).改前 `numAfter` 誤為淘汰輪數.測試:`test/sync-path-opt.test.mjs`(`should log the numbers of rounds before, evicted and after`).
 - 檔名對照(2026-12-24 ds1533):保留各輪之檔案以 `Map`(`kpFile`)依檔名合併,不用一般物件,否則名為 `__proto__` 之檔遺漏.測試同檔(`should sync files whose names are Object.prototype keys`).
 - 已知限制:系統時鐘倒退(新毫秒時間戳小於現存名稱)時不補償,新名稱會排在較舊位置.
-- 序號取值(2026-12-22 ds1055 DS15):名稱之序號部分(第 18 碼起)先以 `iseint(tail, { use: 'count' })` 判定為計數(0 至 4294967295 之整數)才轉數值參與「最大序號加 1」,非序號之尾碼(`abc`、`0x5`、`1.5`、`x12`、`-12`、科學記號超過上限之 `5e9` 等)不參與,不使序號變成 `NaN` 或超過 1000 而誤拋 `too many rounds`;測試見 `test/sync-cache-file.test.mjs`(`should ignore a name whose tail is not a sequence number`,6 種尾碼).
+- 序號取值(2026-12-29 dy1783 起):只有名稱為歷史名稱(`isHistName`,R-BUF-HIST-02 規則 4)且以該毫秒起首者,其第 18 碼起參與「最大序號加 1」;其他尾碼(`abc`、`0x5`、`1.5`、`x12`、`-12`、科學記號超過上限之 `5e9` 等)不參與,不使序號變成 `NaN` 或超過 1000 而誤拋 `too many rounds`;測試見 `test/sync-cache-file.test.mjs`(`should ignore a name whose tail is not a sequence number`,6 種尾碼).
 - 站點全集(盤點指令:`git grep -n "now2strp\|nowms2strp\|genHistName" -- src`):`src/syncByBuffer.mjs` 之 `fdn`(唯一站點;`WDataSyncer.mjs` 之 `by-buffer` 只轉呼叫).
 - 測試:`test/sync-buffer-hist.test.mjs`(同一毫秒多輪各有獨立資料夾與狀態檔、命名格式與序號遞增、`numKeep` 保留最新而非最舊、換毫秒序號歸零且跨秒名稱序等於輪序、第 10 輪起序號補零不亂序、同一毫秒超過 1000 輪拋錯、失敗輪之半成品不混入後續輪、不沿用殘存狀態檔名、升版前 14 碼舊名稱先被淘汰、真實時鐘連跑 5 輪).以 `node:test` 之 `mock.timers`(只 mock `Date`)凍結時鐘以決定性製造同一毫秒.變異(`src` 副本,2026-10-31):M1 退回秒級命名、M2 只有毫秒無序號、M3 序號取首個空位、M4 序號忽略完成狀態檔、M5 序號不補零、M6 無溢位防護、M7 序號不比對毫秒前綴、M8 序號取最後者而非最大者——皆被擊殺.指令:`npm test`.
 - 測試(配對清理):`test/sync-buffer-hist.test.mjs` 之 `describe('pairing cleanup by name set')`(7 案:數量相等而集合不同、保留完整舊輪只清不完整者、資料夾多於狀態檔、狀態檔多於資料夾、不完整夾不得使完整輪被提早淘汰、混入不完整者時 `numKeep` 保留最新完整輪、完整配對不受影響;每案另斷言 `srLog.error` 無紀錄,即沿用含已刪者之舊清單不會走到不存在之資料夾).seed 以 14 碼舊名稱預先建立資料夾與狀態檔,排序上早於新名稱.變異與結果見該輪報告(2026-10-31,變異副本與工具為暫存、用畢即清;新測試全擊殺,動工前測試對還原整檔、`numKeep` 取清理前、清理後不更新清單、數量差閘門四項存活):還原整檔、不刪未完成資料夾、不刪孤立狀態檔、`numKeep` 取清理前資料夾數、清理後不更新清單、數量差閘門、資料夾比對錯用自身集合.
@@ -20,10 +20,13 @@
 - 規則:
   1. 合併保留各輪之檔案時,各歷史夾以 `fsGetFiles(路徑, 'failed to read history folder')` 列舉;不是資料夾(已換成連結、懸空連結等)或無法讀取者以該固定訊息拋錯(不含路徑,系統錯誤碼設於 `code`),先於清空暫存區與同步儲存區,故儲存區不變.
   2. 歷史區內之項目不是資料夾而有同名完成狀態檔者,視為該輪仍在(列入配對與 `numKeep`),不當成「無資料夾之完成狀態檔」而刪除其狀態檔:否則該輪靜默消失,結果同上.
-  3. 逾保留輪數者照配對清理之規則刪除(刪除失敗只記錄),不使該輪失敗;故長期無法恢復者於保留輪數用盡後自行解除.其完成狀態檔於該輪即已刪除,故名稱符合歷史名稱之格式(`reHist`,20 碼數字)而不是資料夾者一律列入,使其後每輪再試刪除,與資料夾者相同.
-  4. 歷史區內其他名稱之檔案不屬本套件,不刪除也不記錄.
-- 站點:`src/syncByBuffer.mjs`(盤點指令:`git grep --untracked -nE "fsGetFiles\(|kpState" -- src`).
-- 測試:`test/sync-fs-result.test.mjs`(`describe('by-buffer: a kept history folder that is not a folder or cannot be read')`:連結、目標不存在之連結、無法讀取;恢復後照常;逾保留輪數者只記錄,每輪再試而換回資料夾後即刪除;無關之檔案不動;`WDataSyncer` 恰一則 `error`).指令:`npm test`.
+  3. 逾保留輪數者照配對清理之規則刪除(刪除失敗只記錄),不使該輪失敗;故長期無法恢復者於保留輪數用盡後自行解除.其完成狀態檔於該輪即已刪除,故名稱為歷史名稱(`isHistName`)而不是資料夾者一律列入,使其後每輪再試刪除,與資料夾者相同.
+  4. **歷史區與完成狀態區內,名稱不是歷史名稱者不屬本套件**(2026-12-29 dy1783,外審 E2),不論檔案或資料夾皆不計入輪數、不刪除、不記錄.改前沒有完成狀態檔之資料夾與沒有資料夾之完成狀態檔不看名稱即刪除.判定只有一個函數 `isHistName`,供取序號、列舉兩區共用:有效之日期時刻(月 01～12、日 01～31、時 00～23、分秒 00～59)14 碼,其後無字元(較早版本,只到秒)或接 6 碼(3 碼毫秒、3 碼序號).
+     - 名稱符合而非本套件所建者分不出來,照本套件之項目處置:JSDoc、README 註明這兩個資料夾不放其他東西.
+     - 完成狀態區內名稱符合而為資料夾者不當成完成狀態檔,亦不刪除.
+  5. **刪除前確認所在之資料夾**(2026-12-29 dy1783):項目之上層之實際位置須為該輪開始時兩區之一,否則不刪而記錄錯誤.一輪之中上層換成連結者,其內可能為他人之檔案.
+- 站點:`src/syncByBuffer.mjs`(盤點指令:`git grep --untracked -nE "isHistName\(|fsGetFiles\(|kpState" -- src`;2026-12-29 命中程式 9 處:`isHistName(` 為定義 1、取序號 1、兩區之列舉各 1;凡刪除皆經 `delHist`,盤點 `git grep --untracked -n "delHist(fs" -- src` 命中 4 處).
+- 測試:`test/sync-fs-result.test.mjs`(`describe('by-buffer: a kept history folder that is not a folder or cannot be read')`:連結、目標不存在之連結、無法讀取;恢復後照常;逾保留輪數者只記錄,每輪再試而換回資料夾後即刪除;無關之檔案不動;`WDataSyncer` 恰一則 `error`)、`test/sync-buffer-hist-names.test.mjs`(規則 4、5:各種不符之名稱 × 檔案與資料夾 × 兩區,皆不刪不記;14 碼與 20 碼者照常配對與淘汰;上層於該輪中換成連結者不刪).指令:`npm test`.
 
 ## R-FSRESULT-01 wsemi 檔案函數之結果物件須檢查
 
@@ -51,22 +54,24 @@
 | `syncByBuffer.mjs` 暫存區複製 | `fsCopyFile` | 已套① | `failed to copy file to fdFromStorageTemp` |
 | `syncByBuffer.mjs` 配對清理與 `numKeep` 清理(共 4 處) | `fsDeleteFolder`、`fsDeleteFile` | 已套②(`delHist`;懸空連結自 wsemi 1.9.86 起回 error;指向資料夾之連結亦回 error,不跟進) | `failed to delete history folder`、`failed to delete completion state file` |
 | `sync*.mjs` 各資料夾之建立(盤點 `git grep --untracked -n "ensureFolder(" -- src`:`syncBy1To1.mjs` 2 處、`syncByNTo1.mjs` 1 處、`syncByBuffer.mjs` 2 處〔各選項夾共用一個迴圈;本輪下載夾〕) | `ensureFolder`(`fsCreateFolder` 加 `followLink: true`) | 已套①(2026-12-22 ds1055,原為「刻意不套」):以 `followLink: true` 使指向資料夾之連結視為已存在(原不套之理由:hash 區為目錄連結時建立回 error 而讀寫可用,加檢查會拒收該配置——以 `followLink` 解決,配置不被拒收);路徑為檔案、懸空連結、上層無法建立、無權限或讀不到狀態(wsemi 1.9.128 起)者失敗.`by-1to1`/`by-nto1` 置於既有 `try` 內(失敗記 `event: 'proc'`、`bErr: true`,不呼叫任何使用端函數);`by-buffer` 拋錯(reject) | `failed to create fdFromStorageTempHash`、`failed to create fdSelfStorage`、`failed to create fdFromStorageTempHists`、`failed to create fdFromStorageTempHistStates`、`failed to create fdFromStorageTemp`、`failed to create fdFromStorage`、`failed to create fdFromStorageHash`、`failed to create download folder` |
+| `_syncKit.mjs` `resolveFolders`(各 `sync*.mjs` 建立資料夾之後各呼叫一次) | `fsGetEntryKind`、`fsRealPath` | 已套①(R-FD-LINK-01;實際位置取不到者以 V19 之訊息拒絕) | `failed to create <選項鍵名>` |
 
 - 回傳 Promise 之 `fsSyncFolder`、`fsGetFileBasicHash` 以 reject 呈現,不屬本規則.
-- 路徑內外與重疊判定:重疊一律經 `chkFoldersSeparate`(R-FD-SEPARATE-01),不自寫分段或字串前綴比對.盤點:`git grep --untracked -nE "startsWith\(|path\.relative\(|isAbsolute\(" -- src` 命中 3 處,皆非路徑判定(`genHistName` 之名稱前綴比對;`parseHash` 之標記;`WDataSourceFromCsv` 以相對路徑為各檔之鍵).不同同步器間之重疊見 R-FD-OWNER-01.
+- 路徑內外與重疊判定:重疊一律經 `chkFoldersSeparate`(R-FD-SEPARATE-01),不自寫分段或字串前綴比對.盤點:`git grep --untracked -nE "startsWith\(|path\.relative\(|isAbsolute\(" -- src` 命中 5 處(2026-12-29),皆非路徑內外之判定(`genHistName` 之名稱前綴比對;`parseHash` 之標記;`WDataSourceFromCsv` 以相對路徑為各檔之鍵 1、比對檔案內容 2).不同同步器間之重疊見 R-FD-OWNER-01.
 - 測試:`test/sync-fs-result.test.mjs`(各站點之固定訊息與 `code`、無系統錯誤碼時不設 `code`、中止時儲存區與快取不變、之後各輪回復;清理刪除之記錄與重試、目錄連結與懸空連結;原子寫入之故障改於 hash 資料夾下之暫存檔寫入呼叫注入).故障以 `node:test` 之 `mock.method(fs, …)` 於指定路徑拋出(wsemi 經同一個 `fs` 物件呼叫).`test/sync-cache-file.test.mjs`(2026-12-22 ds1055:資料夾建立失敗各站〔1to1/nto1 檔占位與 `mkdirSync` EPERM/無 code、順序、buffer 5 個選項夾與本輪下載夾〕、指向資料夾之連結視為已存在、原子寫入〔不縮排之同位元組、無暫存殘留、中途失敗原檔完整、改名失敗〕、BOM、解析失敗之固定訊息與流程).指令:`npm test`.
 
 ## R-STORAGEHASH-01 `by-buffer` 之儲存區 hash 清單與儲存區實際內容一致,清單改變必回報
 
 - 規則(`useStorageHash` 為 true):
   1. `hash.json` 列儲存區第 1 層各檔案之 `{ id, hash(md5) }`.
-  2. 每輪同步後計算實際內容並與 `hash.json` 所載比對:`b` 為「同步回傳值」或「兩者不同」,`b` 為真即重寫.故同步改動儲存區後任一步失敗(寫入、列舉、雜湊、行程中斷)者,下一輪由差異回報(`WDataSyncer` 發 `change-all`).寫入失敗之該輪仍拋錯.
+  2. 每輪同步後計算實際內容並與 `hash.json` 所載比對(2026-12-29 起兩邊先依 `id` 之碼元順序排序,`isSameHashs`:列舉之順序不算異動;所載不是清單者為不同;寫出之順序不變,既有檔照常讀得):`b` 為「同步回傳值」或「兩者不同」,`b` 為真即重寫.故同步改動儲存區後任一步失敗(寫入、列舉、雜湊、行程中斷)者,下一輪由差異回報(`WDataSyncer` 發 `change-all`).寫入失敗之該輪仍拋錯.
   3. `hash.json` 不存在者(`fsGetEntryKind` 為 `none`;取不到狀態者不算,該輪於同步前以 `failed to read storage hash` 失敗,否則以現況重建會使之前之輪尚未回報之異動不再回報)於**同步前**以儲存區現況建立,作為比對基準(首次寫入失敗亦比得出;僅啟用本選項或清單被移除時不因此回報);建立失敗即中止本輪而不同步.
   4. `hash.json` 內容無法解析(寫入中斷)視為不同而重寫;讀取失敗(`ENOENT` 除外)拋 `failed to read storage hash`;同步已回報有異動之輪不讀.
-  5. 儲存區無法列舉(連結根、懸空連結、不存在、讀取失敗)拋 `failed to list fdFromStorage`,不輸出空清單;儲存區不支援連結根.
+  5. 儲存區無法列舉(不存在、讀取失敗)拋 `failed to list fdFromStorage`,不輸出空清單.儲存區本身為連結者以其實際位置照常同步(2026-12-29 起,R-FD-LINK-01;改前拒絕),懸空連結於入口拒絕.
   6. `fdFromStorageHash` 不得與 `fdFromStorage` 或其他資料夾相同或互相包含(清單檔會列入自身),由 R-FD-SEPARATE-01 之檢查拒絕;`useStorageHash` 非 `true` 者不讀該選項.
 - 站點全集(盤點指令:`git grep -nE "fpHash|fsGetFiles|readStorageHash|calcHashs" -- src`):`src/syncByBuffer.mjs` 之 `fsGetFiles`、`writeJsonFile`(`_syncKit.mjs`,原子寫入)、`readStorageHash`(`fsReadJson`:`ENOENT` 或 `SyntaxError` 回 `null`,其餘 `failed to read storage hash`)、`calcHashs`、同步前建立、同步後比對與寫入.
-- 測試:`test/sync-buffer-hash.test.mjs`(連結根、懸空連結、列舉失敗;寫入失敗後下一輪回報且不重複、首次寫入失敗、同步前建立失敗、寫到一半、清單內容被改、自訂同步回傳 false、清單於同步中消失、讀取失敗;無故障各輪之回報;`WDataSyncer` 之 `change-all` 輪次)、`test/sync-buffer-levels.test.mjs` P1(只列第 1 層).指令:`npm test`.
+- 測試(規則 2 之順序):`test/sync-copies.test.mjs`(`describe('by-buffer: hash.json in another order')`).
+- 測試:`test/sync-buffer-hash.test.mjs`(儲存區為連結、懸空連結、列舉失敗;寫入失敗後下一輪回報且不重複、首次寫入失敗、同步前建立失敗、寫到一半、清單內容被改、自訂同步回傳 false、清單於同步中消失、讀取失敗;無故障各輪之回報;`WDataSyncer` 之 `change-all` 輪次)、`test/sync-buffer-levels.test.mjs` P1(只列第 1 層).指令:`npm test`.
 
 ## R-FSLEVEL-01 呼叫 wsemi 列舉函數須明給層數,不依賴預設
 
@@ -101,7 +106,7 @@
 
 - 來源:2026-12-25.以「是否存在」之布林函數(wsemi `fsIsFile`、`fsExists` 等)判定時,占用、無權等取不到狀態者與不存在者同為 `false`.快取檔因此被當成首次執行:全部檔案重送,已移除之檔不再刪除,快取被覆寫.
 - 規則:結果會影響刪除、全量重送或覆寫狀態檔者,以 wsemi `fsGetEntryKind`(分出 `none` 與 `{ error }`)或拋錯型之讀取判定;取不到者該輪以固定訊息失敗(R-FSRESULT-01),下一輪再試.
-- 站點全集(盤點指令:`git grep --untracked -nE "fsGetEntryKind\(|fsRealPath\(|fsIsFolder\(|fsIsPathOverlap\(|fsTreeFolder\(|(readdir|lstat|stat)Sync\(|fs\.promises\.|fsReadJson\(|fsReadText\(" -- src`;2026-12-25 去註解列後命中 26 處;`fsIsFile(`、`fsExists(` 於 `src` 內為 0 處):
+- 站點全集(盤點指令:`git grep --untracked -nE "fsGetEntryKind\(|fsRealPath\(|fsIsFolder\(|fsIsPathOverlap\(|fsTreeFolder\(|(readdir|lstat|stat)Sync\(|fs\.promises\.|fsReadJson\(|fsReadText\(" -- src`;2026-12-29 去註解列後命中 29 處;`fsIsFile(`、`fsExists(` 於 `src` 內為 0 處):
 
 | 站點 | 取不到時 | 判準 |
 |---|---|---|
@@ -111,6 +116,8 @@
 | `syncByBuffer.mjs` `fsGetFiles`、`hasItem`、`genHistName`、歷史夾與完成狀態檔之列舉(`fsTreeFolder`、`readdirSync`) | 皆拋錯,該輪失敗;項目本身取不到狀態者仍列出 | 已套 |
 | `syncBy1To1.mjs` `fsIsFolder(fdSrcStorage)` | 視為不是資料夾而拒絕該輪 | 不需要(偏向拒絕) |
 | `_syncKit.mjs` `chkFoldersSeparate` | 拒絕該輪 | 已套 |
+| `_syncKit.mjs` `resolveFolders`(`fsGetEntryKind`、`fsRealPath`) | 拒絕該輪 | 已套(R-FD-LINK-01) |
+| `syncByBuffer.mjs` `delHist`(`fsRealPath`,刪除前確認所在之資料夾) | 不刪該項而記錄錯誤,之後各輪再試 | 已套(偏向保留,R-BUF-HIST-02 規則 5) |
 | `_syncKit.mjs` `genFolderOwner`、`isOverlap`(`fsRealPath`、`fsIsPathOverlap`) | 改以絕對路徑比對 | 刻意不套(R-FD-OWNER-01 規則 1) |
 | `_syncKit.mjs` `genSameTargets` 之 `look`(`lstatSync`) | 該檔之刪除以 `failed to read the state of the target file` 記為失敗而不呼叫 `funRemove`,下一輪重做 | 已套(R-SYNC-CASE-01 規則 7) |
 | `_syncKit.mjs` `genSameTargets` 之 `fsRealPath`(有多個硬連結者) | 兩者皆取不到時視為同一檔,不刪除 | 刻意不套(偏向保留) |
@@ -187,5 +194,5 @@
 | `by-nto1` | `fdFromStorageTempHash` | — |
 | `by-buffer` | R-FD-SEPARATE-01 表列之全部資料夾 | — |
 
-- 限制:不同行程使用同一組資料夾者不偵測,由外部排程避免.
+- 限制:不同行程使用同一組資料夾者不偵測,由外部排程避免.同一行程載入兩份本套件(不同版本,或原始碼與打包檔並用)者亦不偵測(2026-12-29,D7):`kpOwner` 為模組內之變數,各份各有一個;JSDoc、README 註明.不改放於全域物件:兩份之版本不同時,其登記內容之格式須永久相容.
 - 測試:`test/syncer_state.test.mjs`(`describe('state folders belong to one syncer')`).指令:`npm test`.

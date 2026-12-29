@@ -121,4 +121,21 @@ describe('sync-opt-warn', function() {
         ])
     })
 
+    it('WDataSourceFromCsv: should warn when converter is not a function, then use the rows as they are', async function() {
+        let lg = mkLog()
+        let fd = `${fdRoot}/csv`
+        fs.mkdirSync(fd, { recursive: true })
+        fs.writeFileSync(`${fd}/a.csv`, 't1,1\n')
+        let wsrc = WDataSourceFromCsv(fd, { heads: ['time', 'value'], converter: 'x', debug: true, funLog: lg.funLog })
+        try {
+            assert.strict.deepStrictEqual((await wsrc.select()).map((v) => [v.time, String(v.value)]), [['t1', '1']])
+        }
+        finally {
+            wsrc.clear()
+        }
+        assert.strict.deepStrictEqual(lg.msgs, [
+            '[w-data-syncer WDataSourceFromCsv] invalid opt.converter: must be a function, using default a function returning the rows as they are',
+        ])
+    })
+
 })
