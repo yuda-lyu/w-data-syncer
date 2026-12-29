@@ -14,7 +14,7 @@ A tool for data detection and synchronization.
 ## 何時用 / 不適用
 - 適用:定時將來源資料單向同步至目標 ORM,依 key 算出新增、更新與刪除(`by-orm`)
 - 適用:來源為檔案時,定時呼叫自訂之 `funGetFiles` 取得檔案並同步至儲存資料夾(`by-buffer`),或依檔案雜湊偵測變動後呼叫處理函數(`by-1to1`、`by-nto1`)
-- 適用:監看 CSV 資料夾,取得新增、變更與刪除之資料列(`WDataSourceFromCsv`,自 `src/WDataSourceFromCsv.mjs` 匯入;CSV 檔須無表頭列,欄名以必要之 `opt.heads` 給定;檔首之 BOM 會去除;監看之路徑須為資料夾本身,不可為連結,名稱不可以 `~` 結尾;夾內全部檔案皆視為 CSV)
+- 適用:監看 CSV 資料夾,取得新增、變更與刪除之資料列(`WDataSourceFromCsv`,自 `src/WDataSourceFromCsv.mjs` 匯入;CSV 檔須無表頭列,欄名以必要之 `opt.heads` 給定;檔首之 BOM 會去除;監看之路徑為指向資料夾之連結者,監看其所指之資料夾;名稱不可以 `~` 結尾;夾內全部檔案皆視為 CSV)
 - 使用條件:寫入 CSV 之程式宜先寫暫存檔再改名,暫存檔置於監看資料夾之外(同一磁碟),或以 `~` 結尾命名:寫入停頓超過 2 秒者,無從分辨是否已寫完
 - 使用條件:一個目標、一組狀態資料夾只能由一個同步器使用.同一行程內之狀態資料夾相同或互相包含者,後到之同步器每輪報錯;不同行程之間,以及同一行程載入兩份本套件(不同版本,或原始碼與打包檔並用)者不偵測,須由外部避免
 - 使用條件:設定於呼叫 `WDataSyncer` 當下讀取一次,其後修改 `opt` 不生效,要改設定須 `clear()` 後重新建立
@@ -106,7 +106,7 @@ Inside this package, "the source really has no files" and "the source cannot be 
 - When rows are moved to another file, a row added there before it is removed here can be in the result twice (`by-orm` then reports the repeated key and writes nothing in that round), and a row removed here before it is added there is not in the source in between (`by-orm` can delete it and insert it again). Moving a whole file by renaming it has neither problem.
 - A file whose times are less than 2 seconds old is read after its size and times have not changed for 2 seconds; an older one is read at once. A writer that pauses for more than 2 seconds cannot be told apart from one that has finished: write to a temporary file and rename it. Keep the temporary file outside the watched folder (on the same disk), or end its name with `~`: every other file in the folder, whatever its extension, is read as CSV.
 - `select()` rejects with `failed to select: some csv files are not loaded` instead of leaving rows out, so a sync that uses it as the source writes nothing in that round. It does so when a file has never been loaded successfully; when a file cannot be read now; when a folder inside cannot be listed or the state of a file cannot be read (no permission, a link whose target is gone); when a file is still being written after 30 seconds of waiting (counted for each file; the time taken by other files and by `converter` does not count); and when files are still disappearing, losing rows, or changing before their first loading in another way than by appending, after all files were compared again 5 times. It works again once the cause is gone. A file that was loaded before and whose content is bad now gives its last valid content.
-- When the watched path of `WDataSourceFromCsv` is not an existing folder (it does not exist, it was moved away, it is a file, or it is itself a link, even one to a folder), `select()` rejects with `failed to select: the watched path is not an existing folder` instead of giving no rows or old ones. Watching starts by itself once the folder is there. An existing folder without files gives `[]`.
+- When the watched path of `WDataSourceFromCsv` is not an existing folder (it does not exist, it was moved away, it is a file, or it is a link to a file or to nothing), `select()` rejects with `failed to select: the watched path is not an existing folder` instead of giving no rows or old ones. Watching starts by itself once the folder is there. An existing folder without files gives `[]`.
 - The watcher ignores some names (ending with `~`, or like `.name.swp`). A watched path of such a name would never have an event, so `WDataSourceFromCsv` throws `invalid fd: the folder name is ignored by the watcher` at the call.
 - The `converter` of `WDataSourceFromCsv` must return an array, or a promise of one. Otherwise the file counts as failed, with the error `invalid result of converter: must be an array`.
 - The `converter` is called once each time a file is loaded, with all rows of the file. `select()` and `ltdtFmt` of the `change` events give the rows of that one result. When a file is loaded for the first time or removed, `ltdtFmt` has all converted rows of the file. When a file is changed, it has those that come from the rows in `ltdt` (for deleted rows, from the result of the previous loading), in the order the converter returned them. Where a converted row comes from is told by the first of these that applies: it is the same object as a given row (changed in place); its `key` has the value of a given row, where every row must match a different one (a number matches a string of the same number); its place, when there are as many rows as were given; its `key` alone. A row that comes from none of them, such as a sum, is not in the event of a changed file, but is in the result of `select()`.
@@ -486,6 +486,18 @@ ev.on('error', (err) => {
 
 ## Breaking changes
 
+### A watched path that is a link to a folder is accepted
+Applies to the release after 1.0.125 (requires `wsemi` 1.9.130 or later).
+
+- Watched path of `WDataSourceFromCsv` that is itself a link to a folder
+  - Before: nothing was watched, there was no event, and `select()` rejected with `failed to select: the watched path is not an existing folder`.
+  - Now: the folder that the link points to is watched, and `select()` gives its rows. When the link is changed to point to another folder, the files of that folder replace the former ones.
+  - What to do: nothing. A synchronizer that uses such a source starts to work, so check that its target is the intended one.
+- Watched folder of `WDataSourceFromCsv` that is replaced by another folder with the same name in a very short time
+  - Before: the former folder was still watched, so later changes gave no events until the next restart; `select()` was right.
+  - Now: the new folder is watched.
+  - What to do: nothing.
+
 ### Settings are read once, links to folders are followed, and rows are converted once
 Applies to the release after 1.0.124.
 
@@ -679,8 +691,8 @@ Applies to the release after 1.0.121.
   - What to do: nothing. Do not count the `error` events to learn whether a file is still unreadable; call `select()`.
 - Watched path of `WDataSourceFromCsv` that is not an existing folder
   - Before: `select()` gave `[]`, or the last data when the folder was moved away later.
-  - Now: rejects with `failed to select: the watched path is not an existing folder` until the folder is there. This includes a path that is itself a link, which has never been watched.
-  - What to do: create the folder first, and give the real path instead of a link.
+  - Now: rejects with `failed to select: the watched path is not an existing folder` until the folder is there. Up to 1.0.125 this includes a path that is itself a link, which was never watched.
+  - What to do: create the folder first.
 - CSV file that is added again after it was loaded (e.g. the watched folder is moved away and back)
   - Before: refused with an error, so changes made in the meantime were not noticed.
   - Now: handled as a change of the file: only the differences are sent, and nothing is sent when the content is the same.

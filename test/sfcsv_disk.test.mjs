@@ -418,7 +418,11 @@ describe('sfcsv_disk', function() {
                 assert.equal(await stateOf(pm), 'pending')
                 busy('b.csv', `b1,1\n${fn[0]}1,1\n`, 3600000)
                 fs.rmSync(`${fdRoot}/${fn}`)
-                await s.rec.next((e) => e.type === 'watch-emit' && e.kind === 'unlink', 'unlink')
+
+                //初次掃描時尚在寫入之檔, 監看者未通知過其新增, 故移除亦不通知: 由來源於輪詢時取其狀態而得知
+                if (fn === 'c.csv') {
+                    await s.rec.next((e) => e.type === 'watch-emit' && e.kind === 'unlink', 'unlink')
+                }
                 await s.tick(2)
                 assert.equal(await stateOf(pm), 'pending')
                 file(fn, `${fn[0]}2,1\n`)
@@ -1225,7 +1229,7 @@ describe('sfcsv_disk', function() {
             aged()
             let s = mk({ 'src/a.csv': 'a1,1\n' }, {}, { sub: 'src' })
             assert.deepEqual(await sel(s), ['a1=1'])
-            let restore = patch(fs, 'lstatSync', (real) => (p, ...args) => {
+            let restore = patch(fs, 'statSync', (real) => (p, ...args) => {
                 if (isAt(p, 'src')) {
                     throw mkErr('EPERM')
                 }
@@ -1378,9 +1382,12 @@ describe('sfcsv_disk', function() {
             clock.freeze()
             let s = mk({ 'a.csv': 'a1,1\n' })
             await s.ready()
+
+            //初次掃描時剛寫入之檔, 監看者等其寫完才通知, 故由select()開始觀察, 其後才撥快時鐘
+            let pmFirst = sel(s)
             await s.tick(2)
             clock.advance(2000)
-            assert.deepEqual(await sel(s), ['a1=1'])
+            assert.deepEqual(await pmFirst, ['a1=1'])
             let w = appender('a.csv')
             w.append()
             let pm = sel(s)

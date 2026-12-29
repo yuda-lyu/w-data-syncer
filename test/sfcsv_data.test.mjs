@@ -421,11 +421,6 @@ describe('sfcsv_data', function() {
         let paths = [
             ['does not exist', () => {}],
             ['is a file', () => fs.writeFileSync(`${fdRoot}/src`, rowsA)],
-            ['is a link to a folder', () => {
-                fs.mkdirSync(`${fdRoot}/real`)
-                fs.writeFileSync(`${fdRoot}/real/a.csv`, rowsA)
-                link('real')
-            }],
             ['is a link to nothing', () => link('none')],
         ]
         for (let [name, prepare] of paths) {
@@ -439,6 +434,25 @@ describe('sfcsv_data', function() {
                 await assert.rejects(sel(s), { message: msgCleared })
             })
         }
+
+        it('[R] should watch the folder a link points to, reject while the link is gone, and follow the link to another folder', async function() {
+            let s = mk({ 'real/a.csv': rowsA, 'other/c.csv': 'c1,1\n' }, {}, { sub: 'none' })
+            link('real')
+            let k = mk({}, {}, { sub: 'src' })
+            assert.deepEqual(await sel(k), ['a1=1', 'a2=2'])
+            s.write('real/b.csv', 'b1,1\n') //經實際位置寫入者, 監看連結者亦收到
+            await k.loaded('b1')
+            assert.deepEqual(await sel(k), ['a1=1', 'a2=2', 'b1=1'])
+
+            fs.unlinkSync(`${fdRoot}/src`)
+            await k.rec.next((e) => e.type === 'watch-tick' && !e.watching && !e.exists, 'tick')
+            await assert.rejects(sel(k), { message: msgFolder })
+            assert.deepEqual(fs.readdirSync(`${fdRoot}/real`).sort(), ['a.csv', 'b.csv'])
+
+            link('other')
+            assert.deepEqual(await sel(k), ['c1=1'])
+            assert.deepEqual([k.errors(), s.changes()], [[], []])
+        })
 
         it('[R] should return the rows once the watched folder is created', async function() {
             let s = mk({ 'made/a.csv': rowsA }, {}, { sub: 'src' })

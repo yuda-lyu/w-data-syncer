@@ -19,7 +19,7 @@
 | `src/syncBy1To1.mjs` | `fdSrcStorage`、`fdFromStorageTempHash`、`fdSelfStorage` | 已套 |
 | `src/syncByNTo1.mjs` | `fdFromStorageTempHash` | 已套 |
 | `src/syncByBuffer.mjs` | R-FD-SEPARATE-01 表列之全部 | 已套 |
-| `src/WDataSourceFromCsv.mjs` 之 `fd` | 監看之資料夾 | 刻意不套:監看者不監看本身為連結之路徑,`select()` 拒絕(R-CSV-SELECT-01) |
+| `src/WDataSourceFromCsv.mjs` 之 `fd` | 監看之資料夾 | 刻意不套:不解析成實際位置,由監看者與 `select()` 各於當下跟進連結(R-CSV-SELECT-01),監看期間連結改指他處者才得以跟上 |
 
 - 測試:`test/sync-link-folder.test.mjs`(三種模式 × 全部為連結／逐一為連結,與實際資料夾之結果相同;懸空連結;不是連結者路徑寫法不變;一輪之中改指他處;實際位置取不到)、`test/sync-buffer-hash.test.mjs`(儲存區為連結).指令:`npm test`.
 
