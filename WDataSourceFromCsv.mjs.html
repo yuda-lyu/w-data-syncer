@@ -115,7 +115,7 @@ let msgCleared = 'failed to select: the source is cleared'
  *
  * select：回傳全部檔案之資料列，建立後直接呼叫 select() 即可。呼叫期間一直在來源內之資料列必在結果內，期間換到另一個檔者亦然，不能保證時拒絕(見〈select 之拒絕〉)，例外只有〈select 之限制〉所列三項。先等監看之初次掃描完成，至多 5 秒，再核對磁碟：列舉監看範圍內之全部檔案，逐檔確認記憶體內者與磁碟相同(大小與三個時刻同載入當時)，磁碟有而記憶體沒有者與狀態不同者排入載入或重讀，磁碟已無者移除(事件皆照常送出)，每一檔皆於呼叫之後確認過即回傳；故不取決於監看是否收到事件。核對期間有檔案消失、重讀後少了原有之資料列(以主鍵判定，經 converter 濾掉或改寫主鍵者亦是)，或從未載入之檔於首次載入之前又有異動而不能證明只有附加者(列舉當時之內容仍完整留在檔首即為只有附加；當時結尾尚不完整之字元、已配置而尚未填入之空間不計)，資料列可能已移到先前確認過之檔，故重新列舉全部檔案並全部重新確認，至多 5 次。確認之後才有之異動與其後才出現之檔不等待，故多個檔案輪流附加、不斷有新檔寫入時不會使呼叫一直不回傳；仍會等列舉到而剛寫過之檔各有 2 秒不變。寫入期間讀不到之新檔(以複製放入者通常如此)無從證明只有附加，仍計為重新確認：連續放入者請先寫暫存檔再改名(見〈寫入中之檔〉)。結果不是所有檔案同一瞬間之內容。剛寫過而從未載入之檔於列舉時因此多讀一次，列舉期間又有異動者於列舉結束時再讀一次；其內容由同時進行之各次呼叫共用，於該檔載入或最後一個持有之呼叫結束時釋放。以本供給器為來源之 WDataSyncer 之 by-orm 於等待期間照常每次觸發發出 warn 事件，不報錯。曾載入成功而後來內容改壞(檢測、比對或轉換失敗)之檔不拒絕，回傳其上一份有效內容。不同檔案間之主鍵重複不在此檢查，由 WDataSyncer 之 by-orm 於比對時報錯。
  *
- * select 之拒絕：不以部分檔案之資料列代替，否則下游會把缺少之資料列當成已移除而刪除；原因排除後之呼叫即恢復。①以 'failed to select: some csv files are not loaded' 拒絕：有檔案存在而尚無可用資料(檢測或轉換失敗，且先前未曾載入成功)；有檔案因占用、無權等而讀不到現況；監看範圍內任一層列舉或取狀態失敗(無權之子資料夾、目標不存在之連結等；有系統錯誤碼者設於 code)，此時不移除任何檔；某一檔案持續寫入，單次呼叫已等待其 30 秒(逐檔計算，自呼叫起算，其他檔案之載入與 converter 之時間不計)；重新確認 5 次後仍不斷有檔案消失、減少資料列，或於首次載入之前又有附加以外之異動。②以 'failed to select: the watched path is not an existing folder' 拒絕：fd 不是既有資料夾(不存在、為檔案，或 fd 本身為連結，含指向資料夾之連結)，含初次掃描完成後才消失(移走、離線)者；fd 成為資料夾後監看自動開始或恢復。既有而沒有檔案之資料夾回傳空陣列。③以 'failed to select: the source is cleared' 拒絕：clear 之後，等待中與其後之呼叫皆是；需要最後之資料者，於 clear 之前呼叫 select() 取得。
+ * select 之拒絕：不以部分檔案之資料列代替，否則下游會把缺少之資料列當成已移除而刪除；原因排除後之呼叫即恢復。①以 'failed to select: some csv files are not loaded' 拒絕：有檔案存在而尚無可用資料(檢測或轉換失敗，且先前未曾載入成功)；有檔案因占用、無權等而讀不到現況；監看範圍內任一層列舉或取狀態失敗(無權之子資料夾、目標不存在之連結等；有系統錯誤碼者設於 code)，此時不移除任何檔；某一檔案持續寫入，單次呼叫已等待其 30 秒(逐檔計算，自呼叫起算，其他檔案之載入與 converter 之時間不計)；重新確認 5 次後仍不斷有檔案消失、減少資料列，或於首次載入之前又有附加以外之異動。②以 'failed to select: the watched path is not an existing folder' 拒絕：fd 不是既有資料夾(不存在、為檔案，或為指向檔案或懸空之連結)，含初次掃描完成後才消失(移走、離線)者；fd 成為資料夾後監看自動開始或恢復。既有而沒有檔案之資料夾回傳空陣列。③以 'failed to select: the source is cleared' 拒絕：clear 之後，等待中與其後之呼叫皆是；需要最後之資料者，於 clear 之前呼叫 select() 取得。
  *
  * clear：停止監看。已排隊而尚未開始之載入與移除不執行；進行中之那一個檔讀完或轉換完即停，不更新資料，不送 change 與 error 事件。
  *
@@ -130,7 +130,7 @@ let msgCleared = 'failed to select: the source is cleared'
  * 轉換：給了 converter 者，每次載入或重讀一個檔只呼叫一次，傳入該檔全部之列；change 事件之 ltdtFmt 與 select() 皆取自同一次之結果，事件內之 ltdt 為轉換前之列，比對亦只用轉換前之列。首次載入之 insert 與檔案移除之 del，其 ltdtFmt 為該檔全部轉換後之列；其餘之事件只含來自該事件各列者，新增與修改取自該次之結果，刪除取自上一次之結果，依 converter 所回傳之順序。轉換後之列來自哪一列，依序以下列認定：為所收之同一物件(就地修改)；其餘以 key 之值(數字與同值之數字字串視為相同)，須各列皆對得上且互不相同；否則筆數相同者依位置；再否則只取 key 對得上者。皆對不上者(如合計列)不列入該事件，只在 select() 內。
  *
  * 資料列處理：解析CSV後先剔除空列(無欄位，或全部欄位皆為空白字串，如空行、只有逗號之行、只有空白之行；只要有任一欄位非空白即保留)，其餘列不動。記憶體只存可比對之資料：首次載入(及舊側無資料之存檔)時，新資料須先通過與 wsemi ltdtDiffByKey 相同之檢測(各列須為物件且有key欄位，key值須為非空字串或有限數字，同一檔內key不得重複)，不符則不寫入記憶體、不送出insert(壞資料不進記憶體，亦不送到下游)，檔案修正後之下一次變更視同首次載入，以insert送出全部。檔案內容變更時以key對記憶體內該檔之舊資料比對(同上檢測，不符即拋錯)，比對與轉換(converter)皆成功後才更新記憶體並送出change事件；任一步拋錯時記憶體維持舊資料(不送出change事件)，檔案修正後之下一次變更會對舊資料比對，不遺失。
- * @param {string} fd - 要監控的資料夾路徑，須為資料夾本身(本身為連結者不會開始監看，見〈select 之拒絕〉)；可尚未存在，出現後自動開始監看。路徑符合監看者固定略過之樣式者(以 '~' 結尾、'.x.swp' 等，見〈監看範圍〉)不會有任何事件，於呼叫當下同步拋 Error('invalid fd: the folder name is ignored by the watcher')
+ * @param {string} fd - 要監控的資料夾路徑，本身為指向資料夾之連結者監看其所指之資料夾；可尚未存在，出現後自動開始監看。路徑符合監看者固定略過之樣式者(以 '~' 結尾、'.x.swp' 等，見〈監看範圍〉)不會有任何事件，於呼叫當下同步拋 Error('invalid fd: the folder name is ignored by the watcher')
  * @param {Object} opt - 設定物件，須為一般物件(給了非一般物件，如陣列、字串、類別實例者，拋 Error('invalid opt: must be a readable object'))，只讀其自有屬性
  * @param {Array} opt.heads - 必要，CSV 檔案之欄位名稱陣列(非空陣列，各項為非空字串；CSV 檔不含標題列，以此命名各欄)；未給或不符者於呼叫當下同步拋 Error('invalid opt.heads: must be a non-empty array of non-empty strings')，有重複之名稱者拋 Error('invalid opt.heads: must not have duplicate names')(訊息皆不含輸入值)，不建立監看。建立當下取其副本，其後改寫原陣列不影響本供給器
  * @param {String} [opt.key='time'] - 用於比對新舊數據的 key，其值於同一檔內須為非空字串且不得重複；非非空字串者視為未給(取預設)
@@ -492,6 +492,9 @@ function WDataSourceFromCsv(fd, opt = {}) {
         // return ltdtOld
     }
 
+    //getKind, 監看路徑目前之種類: 本身為連結者以其所指判定, 須與監看者相同(wsemi fsWatchFolder), 否則會有事件而select()拒絕, 或相反
+    let getKind = () => fsGetEntryKind(fd, { followLink: true })
+
     //getFn, 取檔案相對於監看資料夾之路徑
     let getFn = (fp) => {
         return path.relative(path.resolve(fd), path.resolve(fp))
@@ -681,7 +684,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         let st = look()
         if (st === null) {
             less()
-            if (m !== undefined || fsGetEntryKind(fd).success === 'folder') {
+            if (m !== undefined || getKind().success === 'folder') {
                 fails.delete(fn)
             }
             else {
@@ -893,7 +896,7 @@ function WDataSourceFromCsv(fd, opt = {}) {
         }
 
         //check, 監看之路徑須為既有資料夾
-        if (chkFsResult(fsGetEntryKind(fd), msgLoad) !== 'folder') {
+        if (chkFsResult(getKind(), msgLoad) !== 'folder') {
             throw new Error(msgFolder)
         }
 
@@ -1104,7 +1107,7 @@ export default WDataSourceFromCsv
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 23:23:57 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 01:41:18 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
