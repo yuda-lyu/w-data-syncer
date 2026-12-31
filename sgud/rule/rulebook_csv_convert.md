@@ -28,9 +28,10 @@
   2. 進行中之一個,於每次等待(解析、轉換)結束後以 `chkCleared()` 中斷,不更新記憶體.因此中斷者不算失敗:`fail` 於 `cleared` 時不記錄、不通報.
   3. 同一次變更之各事件,於監聽器內清除者,其後之事件不送(`emitChange` 先查 `cleared`).
   4. `select()` 之處置見 R-CSV-SELECT-01 規則 10.
+  5. `change` 監聽器於清除之後才出錯者(監聽器內 `clear()` 後拋錯,或所回傳之 Promise 被拒),不發 `error` 事件,由 `reportErr` 改以主控台輸出(已遮憑證),不得靜默(js1982).
 - 規則 1 之 `remove` 與規則 2 於轉換後之 `chkCleared()` 單獨拿掉時對外結果不變(`emitChange` 亦查 `cleared`,而清除後之記憶體取不到);兩者仍須保留,`emitChange` 為第二道.規則 2 於解析後之 `chkCleared()` 不是冗餘:拿掉即於清除後仍呼叫 `converter`.
-- 站點全集(盤點指令:`git grep --untracked -nE "\bcleared\b|chkCleared\(" -- src/WDataSourceFromCsv.mjs`;2026-12-29 去註解列後命中 19 處;判準:`memory.set`、`evEmit` 之前,自最近一次等待之後必查過).
-- 測試:`test/sfcsv_clear.test.mjs`、`test/sfcsv_data.test.mjs`、`test/sfcsv_disk.test.mjs`(清除於轉換中〔成功、失敗〕、讀檔後〔首次載入、變更〕、第一個事件之監聽器內;排隊之移除).指令:`npm test`.
+- 站點全集(盤點指令:`git grep --untracked -nE "\bcleared\b|chkCleared\(" -- src/WDataSourceFromCsv.mjs`;2026-12-31 去註解列後命中 20 處;判準:`memory.set`、`evEmit` 之前,自最近一次等待之後必查過).
+- 測試:`test/sfcsv_clear.test.mjs`、`test/sfcsv_data.test.mjs`、`test/sfcsv_disk.test.mjs`(清除於轉換中〔成功、失敗〕、讀檔後〔首次載入、變更〕、第一個事件之監聽器內;排隊之移除;監聽器清除後同步拋錯、非同步被拒 × 有無 `error` 監聽器).指令:`npm test`.
 
 ## R-CSV-WAIT-01 等待多檔載入時,每一檔結束只更新剩餘筆數,不重查全部
 

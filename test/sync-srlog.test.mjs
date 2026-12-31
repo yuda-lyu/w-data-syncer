@@ -1,5 +1,6 @@
 //sync-srlog.test.mjs: srLog(log器)之呼叫 [DS3] (規則帳本R-SRLOG-01)
-//  規則: 以srLog.info(...)、srLog.error(...)方法呼叫(保留接收者this), 使以類別實作、方法內用this之log器可用; srLog未給, 或info、error不是函數者該項為空函數, 不拋錯
+//  規則: 以srLog.info(...)、srLog.error(...)方法呼叫(保留接收者this), 使以類別實作、方法內用this之log器可用; srLog未給, 或info、error不是函數者該次不記錄, 不拋錯
+//  規則: info、error於每次使用時才取得, 故呼叫同步函數之後才設定者照樣採用; 取得時拋錯者不影響同步
 //  五個同步函數(WDataSyncer、syncByOrm、syncBy1To1、syncByNTo1、syncByBuffer)共用同一實作, 以本檔逐一釘住
 import assert from 'assert'
 import fs from 'fs'
@@ -128,6 +129,36 @@ describe('sync-srlog', function() {
             assert.strict.deepStrictEqual(errors, [])
         })
 
+        //函數執行至其第一個await之後才設定, 故只收得到其後之紀錄
+        it(`${name}: should use srLog.info that is set after the call`, async function() {
+            let events = []
+            let srLog = {}
+
+            let pm = run(srLog)
+            srLog.info = (e) => events.push(e)
+            let r = await pm
+
+            assert.strict.deepStrictEqual([r.b, events.length > 0], [true, true])
+        })
+
+        it(`${name}: should run with srLog whose functions can not be read`, async function() {
+            let nums = { info: 0, error: 0 }
+            let srLog = {
+                get info() {
+                    nums.info++
+                    throw new Error('boom')
+                },
+                get error() {
+                    nums.error++
+                    throw new Error('boom')
+                },
+            }
+
+            let r = await run(srLog)
+
+            assert.strict.deepStrictEqual([r.b, r.bErr === true, nums.info > 0, nums.error], [true, false, true, 0])
+        })
+
     }
 
     it('WDataSyncer: should call srLog.info and srLog.error as methods of srLog', async function() {
@@ -156,5 +187,44 @@ describe('sync-srlog', function() {
         assert.strict.deepStrictEqual(ofLevel(log, 'info').some((e) => e.event === 'compareAndSync' && e.msg === 'start...'), true)
         assert.strict.deepStrictEqual(ofLevel(log, 'error')[0], { level: 'error', event: 'compareAndSync', msg: 'boom' })
     })
+
+    for (let [label, first] of [
+        ['are missing', {}],
+        ['are not functions', { info: 'x', error: 5 }],
+        ['are other functions', { info: () => {}, error: () => {} }],
+    ]) {
+        it(`WDataSyncer: should use srLog.info and srLog.error that are set after the call (at the call they ${label})`, async function() {
+            let events = []
+            let srLog = { ...first }
+            let rec = createRecorder()
+            let ev = WDataSyncer('by-orm', {
+                src: {
+                    select: async () => {
+                        throw new Error('boom')
+                    },
+                },
+                tar: { select: async () => [] },
+                srLog,
+                timeInterval: 20,
+                onTrace: rec.onTrace,
+            })
+            srLog.info = (e) => events.push(['info', e.event, e.msg])
+            srLog.error = (e) => events.push(['error', e.event, e.msg])
+            ev.on('error', () => {})
+            try {
+                await rec.next((e) => e.type === 'done', 'done')
+            }
+            finally {
+                ev.clear()
+            }
+
+            //[R] WDataSyncer自身之紀錄(compareAndSync)與同步函數之紀錄皆交給後來設定之函數
+            assert.strict.deepStrictEqual(events.slice(0, 3), [
+                ['info', 'compareAndSync', 'start...'],
+                ['info', 'syncByOrm-selectSrc', 'start...'],
+                ['error', 'compareAndSync', 'boom'],
+            ])
+        })
+    }
 
 })

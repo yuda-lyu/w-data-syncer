@@ -58,7 +58,7 @@ let getResErr = (res) => {
  * @param {Object} opt - 設定物件
  * @param {String} [opt.key='time'] - 用於排序與比對的 key，須為非空字串，非預期之輸入視為未給(取預設)，只讀 opt 自有屬性(不讀 Object.prototype 上之同名鍵)
  * @param {Object} [opt.srLog=null] - log 器，需提供 info、error 函數(以方法呼叫，保留接收者 this；未給或不是函數者該項不輸出；其拋錯與回傳之 Promise 被 reject 皆忽略)
- * @returns {Promise} 回傳分類結果物件 { b, bErr, insert, save, del, same }，b 代表是否有已落地之異動，bErr 代表寫入或確認是否出錯，出錯時另有內部欄位 errs(原錯誤之陣列)；來源非陣列或為空陣列(無資料)，或筆數少於目標(扣除尚未刪掉之列)時跳過並回傳 null(來源為至少 1 筆之陣列，其元素為 {}、null、空字串等不可比對者不屬無資料，進入逐列檢測而拋錯，不靜默略過；來源為空一律跳過，故不讀 opt.allowEmptySource)；tar.select 回傳非陣列時拋錯(Error 訊息為固定文字，不帶回傳值)，與來源無資料之略過分開；來源或目標之資料列不符 wsemi ltdtDiffByKey(1.9.60 起)之檢測(非物件、缺 key 欄位、key 值為 undefined/null/空字串、同側 key 重複、key 值型別混用)時於比對處拋錯，此時 insert、save、del 皆尚未呼叫(目標端不寫入)，修正資料後之下一輪重新與目標比對；開始寫入後之失敗一律不拋錯，以 bErr 與 errs 回報
+ * @returns {Promise} 回傳分類結果物件 { b, bErr, insert, save, del, same }，b 代表是否有已落地之異動，bErr 代表寫入或確認是否出錯，出錯時另有內部欄位 errs(原錯誤之陣列)；來源非陣列或為空陣列(無資料)，或筆數少於目標(扣除尚未刪掉之列)時跳過並回傳 null(來源為至少 1 筆之陣列，其元素為 {}、null、空字串等不可比對者不屬無資料，進入逐列檢測而拋錯，不靜默略過；來源為空一律跳過，故不讀 opt.allowEmptySource)；tar.select 回傳非陣列時拋錯(Error 訊息為固定文字，不帶回傳值)，與來源無資料之略過分開；來源或目標有不是物件之列(含陣列之洞)時，於比較筆數之前拋錯，訊息之序號為該列於 select 所回傳清單內之位置；其餘不符 wsemi ltdtDiffByKey(1.9.60 起)之檢測者(缺 key 欄位、key 值為 undefined/null/空字串、同側 key 重複、key 值型別混用)於比對處拋錯。拋錯時 insert、save、del 皆尚未呼叫(目標端不寫入)，修正資料後之下一輪重新與目標比對；開始寫入後之失敗一律不拋錯，以 bErr 與 errs 回報
  */
 async function syncByOrm(src, tar, opt = {}, { ksDelWait = new Set() } = {}) {
 
@@ -87,7 +87,7 @@ async function syncByOrm(src, tar, opt = {}, { ksDelWait = new Set() } = {}) {
     srLogInfo({ event: `syncByOrm-selectSrc`, msg: 'done' })
     // console.log('ltdtSrc', ltdtSrc)
 
-    //check, 來源須為至少1筆之陣列, 否則視為無資料而略過; 元素是否可比對(空物件、null、空字串等)不在此判定, 由其後ltdtDiffByKey之逐列檢測拋錯(不得因元素為空而靜默略過)
+    //check, 來源須為至少1筆之陣列, 否則視為無資料而略過; 元素是否可比對(空物件、null、空字串等)不在此判定, 由其後之chkItems與ltdtDiffByKey之逐列檢測拋錯(不得因元素為空而靜默略過)
     if (!isarr1(ltdtSrc)) {
         srLogInfo({ event: `syncByOrm-selectSrc`, msg: 'no src, skip and waiting...' })
         return null
@@ -104,6 +104,10 @@ async function syncByOrm(src, tar, opt = {}, { ksDelWait = new Set() } = {}) {
         srLogError({ event: `syncByOrm-selectTar`, msg: `invalid tar.select result: must be an array` })
         throw markLogged(new Error(`invalid tar.select result: must be an array`))
     }
+
+    //check, 各列須為物件(含陣列之洞, 與by-1to1、by-nto1之來源清單同一檢查), 先於依筆數與主鍵所作之計算, 故訊息之序號為該列於所取得清單內之位置
+    chkItems(ltdtTar, 'ltdtOld')
+    chkItems(ltdtSrc, 'ltdtNew')
 
     //numWait, 目標內已決定刪除而尚未刪掉之列數(來源重新含有者不計), 這些列於決定刪除之當輪已通過下方筆數檢查
     let ksSrc = new Set(map(ltdtSrc, getKey))
@@ -124,10 +128,6 @@ async function syncByOrm(src, tar, opt = {}, { ksDelWait = new Set() } = {}) {
     ltdtSrc = sortBy(ltdtSrc, key)
     ltdtTar = sortBy(ltdtTar, key)
     srLogInfo({ event: `syncByOrm-sortBy`, msg: 'done' })
-
-    //check, 各列須為物件(含陣列之洞, 與by-1to1、by-nto1之來源清單同一檢查)
-    chkItems(ltdtTar, 'ltdtOld')
-    chkItems(ltdtSrc, 'ltdtNew')
 
     //排序與建立map比對
     srLogInfo({ event: `syncByOrm-ltdtDiffByKey`, msg: 'start...' })

@@ -15,7 +15,7 @@
 - 規則:`opt.heads` 決定 CSV 檔之欄位口徑(CSV 檔不含標題列),未給或不符(非陣列、空陣列、含非字串、含空字串、含孔洞之稀疏陣列、`opt` 非可讀之物件)者,於呼叫當下**同步**拋 `Error('invalid opt.heads: must be a non-empty array of non-empty strings')`(`opt` 非可讀物件時為 wsemi 之 `invalid opt: must be a readable object`),訊息不帶輸入值,不建立監看;建立當下取其副本,其後改寫原陣列不影響本供給器.
 - 規則(不得重複,2026-12-29 dy1783,外審 E3):有兩項相同者於呼叫當下拋 `invalid opt.heads: must not have duplicate names`.改前只留得住最後一欄之值,其餘各欄無聲消失.名稱不列入訊息.
 - 規則(各欄之對應,2026-12-24 ds1533):解析時不以 `heads` 為標題列,改用中性欄名 `c0,c1,…`(`cs`、`chead`),解析後由 `toHeads` 對**每一列**依序換回:每個 `heads[i]` 取自有欄位 `c<i>`,該列缺少者為空字串,以 `setOwnKey` 寫入.原因:欄名含逗號者直接組成標題列會使各欄錯置,名為 `__proto__` 者會被解析器丟棄,以 lodash 路徑取值者會把含點之欄名解讀成路徑,只看第 1 列之欄數者其餘列缺欄.
-- 規則(超出 `heads` 之欄,2026-12-25):解析器命名為 `_<序號>`;**以整份檔案判定**,各列(空列剔除後)該欄皆為空字串或只有空白者(列尾之逗號)不輸出,任一列有值者照留(`extras`),不丟棄資料.照留之欄若目標端不儲存,`by-orm` 每輪判為有差異而以 `failed to save: some rows in the target are unchanged` 報錯,處置為補進 `heads` 或以 `converter` 去除(JSDoc、README 註明).某欄由整份空白變為有值或相反時,該檔全部之列皆判為有異動而送出一次(README 註明).
+- 規則(超出 `heads` 之欄,2026-12-25):解析器命名為 `_<序號>`;**以整份檔案判定**,各列(空列剔除後)該欄皆為空字串或只有空白者(列尾之逗號)不輸出,任一列有值者照留(`extras`),不丟棄資料.照留之欄若目標端不儲存,`by-orm` 每輪判為有差異而以 `failed to save: some rows in the target are unchanged` 報錯,處置為補進 `heads` 或以 `converter` 去除(JSDoc、README 註明).某欄由整份空白變為有值或相反時,有該欄(含空白)之列因多出或少掉該欄而判為有異動,送出一次;未到該欄即結束之列不變,不送(README 註明).
 - 規則(檔首 BOM,2026-12-24 ds1533):接上標題列之前去除檔首恰一個 U+FEFF(內文者不動),否則成為第一列第一欄(通常為主鍵)之一部分.
 - 規則(各檔之鍵,2026-12-24 ds1533):記憶體與 `error` 事件之 `fn` 以相對於監看資料夾之路徑為鍵,不用檔名,否則不同子資料夾之同名檔互相頂替,刪除後者時前者之資料被移除.`select()` 以迴圈逐列加入,不以展開引數合併(單檔十餘萬列時超過引數上限).
 - 站點:`src/WDataSourceFromCsv.mjs`(`rd.strict('heads', …)` 與其後取不到時之拋錯;`cs`、`chead`、`parseText`、`toHeads`);盤點指令:`git grep --untracked -nE "heads|chead" -- src/WDataSourceFromCsv.mjs`(判準:`heads` 不出現於自組之標題列).

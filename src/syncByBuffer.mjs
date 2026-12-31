@@ -11,6 +11,7 @@ import takeRight from 'lodash-es/takeRight.js'
 import isEqual from 'lodash-es/isEqual.js'
 import isarr from 'wsemi/src/isarr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
+import isday from 'wsemi/src/isday.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import cint from 'wsemi/src/cint.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
@@ -99,8 +100,8 @@ let lenHistMs = 17
 let lenHistSeq = 3
 
 
-//reHist, 歷史名稱之格式: 有效之日期時刻(YYYYMMDDHHmmss), 現行者其後接3碼毫秒與3碼序號, 較早版本者只到秒
-let reHist = /^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])([01]\d|2[0-3])([0-5]\d){2}(\d{6})?$/
+//reHist, 歷史名稱之格式: 年月日與有效之時刻(YYYYMMDDHHmmss), 現行者其後接3碼毫秒與3碼序號, 較早版本者只到秒. 日期是否存在於日曆上由isday判定
+let reHist = /^(\d{4})(\d{2})(\d{2})([01]\d|2[0-3])([0-5]\d){2}(\d{6})?$/
 
 
 /**
@@ -110,7 +111,8 @@ let reHist = /^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])([01]\d|2[0-3])([0-5]\d)
  * @returns {Boolean} 回傳是否為歷史名稱
  */
 function isHistName(name) {
-    return reHist.test(name)
+    let m = reHist.exec(name)
+    return m !== null && isday(`${m[1]}-${m[2]}-${m[3]}`)
 }
 
 

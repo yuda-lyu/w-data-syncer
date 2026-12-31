@@ -91,6 +91,33 @@ describe('sync-src-check', function() {
 
     //-------------------------------------------------------------------------
 
+    //規則(R-SRC-ITEM-01規則2): 各列須為物件之檢查先於依筆數、主鍵所作之計算, 故來源筆數少於目標者亦拒絕而不略過; 訊息之序號為該列於所取得清單內之位置
+    describe('syncByOrm: the rows are checked before anything is counted', function() {
+
+        for (let [label, ltdtSrc, ltdtTar, msg] of [
+            ['a hole in a source that has fewer rows than the target', new Array(1), [{ time: '1' }, { time: '2' }], 'invalid ltdtNew[0]: must be an object'],
+            ['null in a source that has fewer rows than the target', [null], [{ time: '1' }, { time: '2' }], 'invalid ltdtNew[0]: must be an object'],
+            ['null in a target that has more rows than the source', [{ time: '1' }], [{ time: '1' }, null], 'invalid ltdtOld[1]: must be an object'],
+            ['a hole in a target that has more rows than the source', [{ time: '1' }], Object.assign(new Array(2), { 1: { time: '1' } }), 'invalid ltdtOld[0]: must be an object'],
+            ['null before a row of the source', [null, { time: '1' }], [], 'invalid ltdtNew[0]: must be an object'],
+            ['null before a row of the target', [{ time: '1' }, { time: '2' }], [null, { time: '1' }], 'invalid ltdtOld[0]: must be an object'],
+            ['null in both lists', [null], [{ time: '1' }, null], 'invalid ltdtOld[1]: must be an object'],
+        ]) {
+            it(`[R] should throw and write nothing: ${label}`, async function() {
+                let m = mkOrm(ltdtSrc, ltdtTar)
+                await assert.rejects(syncByOrm(m.src, m.tar, { srLog: m.srLog }), (err) => {
+                    assert.strict.deepStrictEqual(err.message, msg)
+                    return true
+                })
+                assert.strict.deepStrictEqual(m.calls.insert + m.calls.save + m.calls.del, 0)
+                assert.strict.deepStrictEqual(m.logs.info.filter((e) => e.event === 'syncByOrm-check'), [])
+            })
+        }
+
+    })
+
+    //-------------------------------------------------------------------------
+
     describe('syncByOrm: a source without data (an empty array or a non-array) is skipped and recorded', function() {
 
         let empties = [

@@ -51,7 +51,7 @@
 
 - 來源:2026-12-29 dy1783(A2、D6).監聽器或寫入函數就地改動所收之陣列或列者,會改到同輪其後之事件、是否落地之判定,或供給器用以比對之記憶體.
 - 規則:
-  1. 使用端會收到而套件其後仍要用之陣列、物件,一律經 `copyData`(`src/_syncKit.mjs`,單一實作)複製:陣列與一般物件逐層複製,其餘之值(`Date`、類別實例、函數)沿用原參照.不用 wsemi `cloneData`:它連類別實例一併複製,帶私有欄位者(部分資料庫套件之識別碼、數值類別)複製後呼叫其方法即拋錯(2026-12-29 實測).
+  1. 使用端會收到而套件其後仍要用之陣列、物件,一律經 `copyData`(`src/_syncKit.mjs`,單一實作)複製:陣列與一般物件逐層複製,其餘之值(`Date`、類別實例、函數)沿用原參照.一般物件以其可列舉之自有欄位為準(與各 `w-orm-*` 相同),不可列舉者不在複本內:資料列之欄位即可列舉者(README 註明).不用 wsemi `cloneData`:它連類別實例一併複製,帶私有欄位者(部分資料庫套件之識別碼、數值類別)複製後呼叫其方法即拋錯(2026-12-29 實測).
   2. 同一事件之各監聽器共用一份;沒有監聽器者不複製.
   3. 純文字、數字之引數與套件其後不再使用之物件不必複製.
   4. 方向相反者(使用端交給套件之資料)不複製:`src.select()`、`tar.select()` 之回傳列只讀,套件不寫入.
@@ -76,7 +76,7 @@
 - 來源:2026-12-29 dy1783(E1、B5).陣列之洞會被逐項處理之函數跳過:`new Array(1)` 長度為 1 而不算空清單,比對時卻沒有任何檔,已同步之檔全數刪除.
 - 規則:
   1. 清單以索引逐一檢查(`chkItems`,`src/_syncKit.mjs`,單一實作),不以 `forEach`、`map`、`every` 等會跳過洞之函數檢查.不是物件者拋 `invalid <清單名稱>[<序號>]: must be an object`.
-  2. 先於任何依清單所作之比對、計算、寫入.
+  2. 先於任何依清單所作之比對、計算、寫入.筆數之比較亦屬計算:`by-orm` 於取得兩清單並確認為陣列之後立即檢查,先於「來源筆數少於目標即略過」與排序,故無效之列不因筆數而靜默略過,訊息之序號為該列於所取得清單內之位置(js1982).
   3. 檔案清單(`funGetVfpsSrc`)之各項另須有 `path`:`invalid funGetVfpsSrc result[<序號>].path: must be a non-empty string`.`name` 由比對之主鍵檢測拒絕.
   4. 訊息不帶該項之內容.
 - 站點全集與判準(盤點指令:`git grep --untracked -nE "chkItems\(" -- src`;2026-12-29 命中 4 處,含定義 1):
@@ -84,10 +84,10 @@
 | 清單 | 站點 | 判準 |
 |---|---|---|
 | `by-1to1`、`by-nto1` 之 `funGetVfpsSrc` | `_syncKit.mjs` 之 `chkSrcFiles` | 已套 |
-| `by-orm` 之 `src.select()`、`tar.select()` | `src/syncByOrm.mjs`,清單名稱 `ltdtNew`、`ltdtOld`(與比對函數之訊息一致) | 已套,先目標後來源,皆先於主鍵之檢查.比對函數亦會拒絕(其前之 `sortBy` 把洞補成 `undefined`),只有一邊無效時訊息相同;兩邊皆無效時所指之清單與項目不同(以 324 組清單組合比對,拿掉目標之檢查有 109 組、拿掉來源之檢查有 40 組訊息不同,皆仍拒絕而不寫入),測試 `test/sync-copies.test.mjs` 之 `should name one side in a fixed order when both lists are invalid` |
+| `by-orm` 之 `src.select()`、`tar.select()` | `src/syncByOrm.mjs`,清單名稱 `ltdtNew`、`ltdtOld`(與比對函數之訊息一致) | 已套,先目標後來源,皆先於筆數之比較、排序與主鍵之檢查.筆數檢查通過者比對函數亦會拒絕(其前之 `sortBy` 把洞補成 `undefined`),惟序號為排序後之位置;兩邊皆無效時所指之清單與項目亦不同(以 324 組清單組合比對,拿掉目標之檢查有 109 組、拿掉來源之檢查有 40 組訊息不同,皆仍拒絕而不寫入),測試 `test/sync-copies.test.mjs` 之 `should name one side in a fixed order when both lists are invalid` |
 | `by-orm` 寫入後重讀之 `tar.select()` | `src/syncByOrm.mjs` | 不需要:以主鍵建立對照,洞只會使該列視為未落地而報錯 |
 | `by-buffer` 之 `funGetFiles`、`funProcGetFilesAfter` | `src/syncByBuffer.mjs` | 不適用:回傳值只轉交,檔案由列舉下載夾取得 |
 | `opt.heads` | `src/WDataSourceFromCsv.mjs` | 已套(R-CSV-HEADS-01) |
 | `converter` 之回傳值 | `src/WDataSourceFromCsv.mjs` | 刻意不套:各列不檢查(原即如此),由下游之比對拒絕 |
 
-- 測試:`test/sync-copies.test.mjs`(`describe('a list whose items are not all objects')`:洞、`null`、`{}`、混有正常項 × 模式 × `allowEmptySource`,回呼 0 次、快取不變).指令:`npm test`.
+- 測試:`test/sync-copies.test.mjs`(`describe('a list whose items are not all objects')`:洞、`null`、`{}`、混有正常項 × 模式 × `allowEmptySource`,回呼 0 次、快取不變)、`test/sync-src-check.test.mjs`(`describe('syncByOrm: the rows are checked before anything is counted')`:來源筆數少於目標,序號).指令:`npm test`.

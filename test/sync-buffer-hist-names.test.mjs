@@ -1,5 +1,5 @@
 //sync-buffer-hist-names.test.mjs: by-buffer清理下載歷史區與歷史狀態區時, 只動名稱完全符合本套件歷史命名規則者 (規則帳本R-BUF-HIST-02規則4)
-//  規則: 名稱為20碼(17碼毫秒時間戳+3碼序號)或較早版本之14碼(秒時間戳)且為有效之日期時刻者, 才是本套件之項目; 其餘不論為檔案或資料夾, 在哪一個狀態資料夾, 皆不刪除、不記錄、不計入輪數, 其檔案不進儲存區
+//  規則: 名稱為20碼(17碼毫秒時間戳+3碼序號)或較早版本之14碼(秒時間戳)且日期存在於日曆上、時刻有效者, 才是本套件之項目; 其餘不論為檔案或資料夾, 在哪一個狀態資料夾, 皆不刪除、不記錄、不計入輪數, 其檔案不進儲存區
 //  each it標註之[R]為對應之規則句, 斷言為該句之翻譯, 非現狀指紋
 import assert from 'assert/strict'
 import fs from 'fs'
@@ -66,6 +66,10 @@ describe('sync-buffer-hist-names', function() {
         ['20 digits of which the month is 13', '20201301000000000000'],
         ['20 digits of which the day is 0', '20200100000000000000'],
         ['20 digits of which the day is 32', '20200132000000000000'],
+        ['20 digits of February 29 in a common year', '20210229000000000000'],
+        ['20 digits of February 29 in the year 1900', '19000229000000000000'],
+        ['20 digits of April 31', '20210431235959999001'],
+        ['14 digits of February 30 in a leap year', '20200230000000'],
         ['20 digits of which the hour is 24', '20200101240000000000'],
         ['20 digits of which the minute is 60', '20200101006000000000'],
         ['20 digits of which the second is 60', '20200101000060000000'],

@@ -29,22 +29,20 @@ import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 
 /**
  * 取得log器之info與error函數
- * srLog未給(只讀opt之自有屬性)或其info、error非函數者該項為空函數; 呼叫時才經srLog取用(保留接收者, 不於本函數取出後脫離srLog呼叫)
- * srLog之同步拋錯與回傳之Promise被reject皆忽略: 紀錄失敗不得中斷同步, 亦不得使同步器之鎖留住
+ * srLog只讀opt之自有屬性; 其info、error於每次使用時才取得並判斷, 故取得log器之後才設定或更換者照樣採用, 當下不是函數者該次不記錄
+ * 以srLog為接收者呼叫(方法內可用this). 取得時拋錯、同步拋錯與回傳之Promise被reject皆忽略: 紀錄失敗不得中斷同步, 亦不得使同步器之鎖留住
  * @private
  * @param {Object} opt - 設定物件，讀取其srLog(需提供info、error函數)
  * @returns {Object} 回傳{ srLogInfo, srLogError }
  */
 function getSrLog(opt) {
     let srLog = getOptReader('w-data-syncer', opt).read('srLog')
-    let pick = (name) => {
-        if (isfun(get(srLog, name, null))) {
-            return (...args) => {
-                callUserFun(name, (...as) => srLog[name](...as), ...args)
-                    .catch(() => {})
-            }
-        }
-        return () => {}
+    let pick = (name) => (...args) => {
+        callUserFun(name, () => {
+            let fun = get(srLog, name)
+            return isfun(fun) ? Reflect.apply(fun, srLog, args) : undefined
+        })
+            .catch(() => {})
     }
     return {
         srLogInfo: pick('info'),

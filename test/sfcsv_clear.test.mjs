@@ -1,5 +1,5 @@
 //sfcsv_clear.test.mjs: WDataSourceFromCsv於clear()後不再讀檔、不呼叫converter、不送事件 (規則帳本R-CSV-CLEAR-01); 等待各檔載入之成本隨檔數線性成長 (R-CSV-WAIT-01)
-//  規則: 已排隊而尚未開始之載入與移除不執行; 進行中之那一個結束後不更新記憶體、不送change與error事件
+//  規則: 已排隊而尚未開始之載入與移除不執行; 進行中之那一個結束後不更新記憶體、不送change與error事件; change監聽器於清除後才出錯者, 錯誤輸出至console
 //  each it標註之[R]為對應之規則句, 斷言為該句之翻譯, 非現狀指紋
 import assert from 'assert/strict'
 import fs from 'fs'
@@ -106,6 +106,27 @@ describe('sfcsv_clear', function() {
         await idle()
         assert.deepEqual(s.changes(), [['insert', [{ id: 'a1', v: '1' }, { id: 'a2', v: '1' }]], ['insert', [{ id: 'a3', v: '1' }]]])
     })
+
+    for (let [label, end] of [
+        ['throws', () => {
+            throw new Error('boom')
+        }],
+        ['gives a rejected promise', () => Promise.reject(new Error('boom'))],
+    ]) {
+        for (let onError of [true, false]) {
+            it(`[R] should write the error to the console and send no error event when a change listener clears the source and then ${label} (${onError ? 'an' : 'no'} error listener)`, async function() {
+                let s = mk({ 'a.csv': 'a1,1\n' }, {}, { onError })
+                s.om.on('change', () => {
+                    s.om.clear()
+                    return end()
+                })
+                let e = await s.rec.next((e) => ['error', 'console'].includes(e.type), 'the error')
+                await idle()
+                assert.deepEqual([e.type, e.args?.[0], String(e.args?.[1]?.message)], ['console', 'readInsert catch', 'boom'])
+                assert.deepEqual(seen(s), ['change', 'console'])
+            })
+        }
+    }
 
     it('[R] should not convert a file read before the clearing', async function() {
         let calls = []
