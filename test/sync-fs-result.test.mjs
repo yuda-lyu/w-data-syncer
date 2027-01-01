@@ -7,6 +7,7 @@ import filter from 'lodash-es/filter.js'
 import sortBy from 'lodash-es/sortBy.js'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
+import fsCopyFile from 'wsemi/src/fsCopyFile.mjs'
 import syncByBuffer from '../src/syncByBuffer.mjs'
 import syncBy1To1 from '../src/syncBy1To1.mjs'
 import syncByNTo1 from '../src/syncByNTo1.mjs'
@@ -402,26 +403,77 @@ describe('sync-fs-result', function() {
             assert.strict.deepStrictEqual(snapshot(c.storage), 'a.txt=A2')
         })
 
-        //Windows上名為保留裝置名或以點、空白結尾之檔, wsemi 1.9.128起不寫出: 該輪失敗而不動儲存區, 直到該輪逾numKeep
+        //Windows上名為保留裝置名或以點、空白結尾之檔, 其他程式無法開啟或刪除: 該檔略過並記錄, 本輪照常完成, 不改以他名寫出
+        let entrySkip = (name) => ({ event: 'proc-kpFile-fromStorageTempHists', name, msg: 'skip, the file name cannot be used on Windows' })
+
         for (let name of ['CON', 'a.', 'b ']) {
-            it(`should reject and leave the storage as it is when a downloaded file is named '${name}' on Windows, until that round is beyond numKeep`, async function() {
+            it(`should leave out a downloaded file named '${name}' on Windows, log it once and synchronize the others`, async function() {
                 if (process.platform !== 'win32') {
                     this.skip() //其他平台為一般名稱
                 }
                 let c = mkBuf({ numKeep: 2 })
                 await c.run({ 'old.txt': 'O' })
 
-                for (let files of [{ [name]: 'X', 'n.txt': 'N1' }, { 'old.txt': 'O2', 'n.txt': 'N2' }]) {
-                    let err = await catchErr(c.run(files))
-                    assertFsError(err, 'failed to copy file to fdFromStorageTemp', undefined)
-                    assert.strict.deepStrictEqual(snapshot(c.storage), 'old.txt=O')
-                }
+                let r = await c.run({ [name]: 'X', 'n.txt': 'N1' })
+                assert.strict.deepStrictEqual(r, { b: true })
+                assert.strict.deepStrictEqual(fs.readdirSync(c.storage).sort(), ['n.txt', 'old.txt'])
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'n.txt=N1, old.txt=O')
+                assert.strict.deepStrictEqual(c.errors, [entrySkip(name)])
 
-                //保留之2輪皆無該檔
+                //保留之2輪皆有該檔, 仍只記錄一次
+                c.errors.length = 0
+                await c.run({ [name]: 'X2', 'n.txt': 'N2' })
+                assert.strict.deepStrictEqual(snapshot(c.storage), 'n.txt=N2')
+                assert.strict.deepStrictEqual(c.errors, [entrySkip(name)])
+
+                //保留之2輪皆無該檔者不再記錄
                 await c.run({ 'n.txt': 'N3' })
-                assert.strict.deepStrictEqual(snapshot(c.storage), 'n.txt=N3, old.txt=O2')
+                c.errors.length = 0
+                await c.run({ 'n.txt': 'N4' })
+                assert.strict.deepStrictEqual([snapshot(c.storage), c.errors], ['n.txt=N4', []])
             })
         }
+
+        it(`should leave the storage as it is when every downloaded file is left out on Windows`, async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //其他平台為一般名稱
+            }
+            let c = mkBuf({ numKeep: 1 })
+            await c.run({ 'old.txt': 'O' })
+
+            let err = await catchErr(c.run({ 'CON': 'X' }))
+            assertFsError(err, 'invalid download result: must have at least one file unless opt.allowEmptySource is true', undefined)
+            assert.strict.deepStrictEqual(snapshot(c.storage), 'old.txt=O')
+            assert.strict.deepStrictEqual(c.errors, [entrySkip('CON')])
+        })
+
+        //略過與否須與複製檔案之函數恰同: 多略過者漏同步, 少略過者中止本輪
+        it(`should leave out exactly the names that cannot be copied on Windows`, async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //其他平台為一般名稱
+            }
+            let names = ['CON', 'con', 'NUL', 'COM1', 'LPT9', 'CONIN$', 'COM\u00b9', 'a.', 'a..', 'b ', 'c. ', 'nul.txt', 'com10', 'x .txt', '.a', 'd..e', ' f', 'a', 'b', '\u4e2d\u6587.txt']
+            let uniq = [...new Map(names.map((v) => [v.toLowerCase(), v])).values()]
+
+            //bads, 逐名以複製函數實測
+            let fdFrom = `${fdRoot}/from`
+            let fdTo = `${fdRoot}/to`
+            fs.mkdirSync(fdFrom)
+            fs.mkdirSync(fdTo)
+            let bads = uniq.filter((name) => {
+                fs.writeFileSync(`${fdFrom}/${name}`, name, 'utf8')
+                return fsCopyFile(`${fdFrom}/${name}`, `${fdTo}/${name}`).error
+            })
+            assert.strict.ok(bads.length >= 5 && bads.length < uniq.length, bads.join())
+
+            let c = mkBuf()
+            await c.run(Object.fromEntries(uniq.map((v) => [v, v])))
+            assert.strict.deepStrictEqual(c.errors.map((v) => v.name).sort(), [...bads].sort())
+            assert.strict.deepStrictEqual(fs.readdirSync(c.storage).sort(), uniq.filter((v) => !bads.includes(v)).sort())
+            for (let name of fs.readdirSync(c.storage)) {
+                assert.strict.deepStrictEqual(fs.readFileSync(`${c.storage}/${name}`, 'utf8'), name)
+            }
+        })
 
         it(`should reject before creating any folder when fdFromStorageTemp is a dangling link`, async function() {
             let c = mkBuf()

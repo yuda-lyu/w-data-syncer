@@ -98,12 +98,13 @@ function isOldState(st) {
  * 連結成環者，同監看者於Windows之作法停止：連結之實際位置為監看資料夾、或為其外層已走入之連結(含連結下之各層資料夾)之實際位置者不走入
  * 任何一層列舉或取狀態失敗(無權、連結之目標不存在等)即拋出原錯誤；走訪期間消失之檔或資料夾不算失敗，記於gone
  * @private
- * @param {String} fd - 資料夾路徑
+ * @param {String} fd - 資料夾路徑，使用端所給之寫法，只供判定是否略過：絕對路徑之上層含點者會被誤判為編輯器之暫存檔
+ * @param {String} fdAbs - 資料夾之絕對路徑，存取檔案皆用此
  * @param {Boolean} isNameOnly - 是否只列名稱，是者不取一般檔案之狀態
  * @param {Function} [onFile=(fn, st) => st] - 每取得一個檔案之狀態時同步呼叫，傳入其相對路徑與狀態，回傳所要記下之狀態；只列名稱者不呼叫
  * @returns {Promise} resolve為{ files, fds, gone }，files為相對路徑對狀態之Map(只列名稱者狀態為null)，fds為已列舉之各資料夾之Set，gone為走訪期間消失者之Set，監看資料夾本身為空字串；失敗時reject原錯誤
  */
-async function walkFiles(fd, isNameOnly, onFile = (fn, st) => st) {
+async function walkFiles(fd, fdAbs, isNameOnly, onFile = (fn, st) => st) {
     let files = new Map()
     let fds = new Set()
     let gone = new Set()
@@ -118,15 +119,15 @@ async function walkFiles(fd, isNameOnly, onFile = (fn, st) => st) {
     }
 
     let walk = async (rel, outers, inLink) => {
-        let ds = await fs.promises.readdir(path.join(fd, rel), { withFileTypes: true }).catch(miss(rel))
+        let ds = await fs.promises.readdir(path.join(fdAbs, rel), { withFileTypes: true }).catch(miss(rel))
         if (!ds) {
             return
         }
         fds.add(rel)
         await Promise.all(ds.map(async (d) => {
             let fn = path.join(rel, d.name)
-            let fp = path.join(fd, fn)
-            if (isIgnored(fp)) {
+            let fp = path.join(fdAbs, fn)
+            if (isIgnored(path.join(fd, fn))) {
                 return
             }
             let isLink = d.isSymbolicLink()
@@ -165,7 +166,7 @@ async function walkFiles(fd, isNameOnly, onFile = (fn, st) => st) {
         }))
     }
 
-    let root = await fs.promises.realpath(fd).catch(miss(''))
+    let root = await fs.promises.realpath(fdAbs).catch(miss(''))
     await walk('', [root], false)
     return { files, fds, gone }
 }
@@ -175,11 +176,12 @@ async function walkFiles(fd, isNameOnly, onFile = (fn, st) => st) {
  * 列舉一趟各檔之狀態
  * 走訪需要時間，途中由尚未列舉處移到已列舉處之檔看不到，故只可用於確認已知之檔，不可據以認定全部檔案
  * @private
- * @param {String} fd - 資料夾路徑
+ * @param {String} fd - 資料夾路徑，使用端所給之寫法，見walkFiles
+ * @param {String} fdAbs - 資料夾之絕對路徑
  * @returns {Promise} resolve為{ files, isBroken }，files為相對路徑對狀態之Map，isBroken為途中是否有項目消失(其下之檔可能未列到)；失敗時reject原錯誤
  */
-async function listStates(fd) {
-    let { files, gone } = await walkFiles(fd, false)
+async function listStates(fd, fdAbs) {
+    let { files, gone } = await walkFiles(fd, fdAbs, false)
     return { files, isBroken: gone.size > 0 }
 }
 
@@ -187,13 +189,14 @@ async function listStates(fd) {
 /**
  * 列舉全部檔案：先列舉並取狀態，再列一次名稱，第二趟才出現者納入，使途中移動之檔不遺漏
  * @private
- * @param {String} fd - 資料夾路徑
+ * @param {String} fd - 資料夾路徑，使用端所給之寫法，見walkFiles
+ * @param {String} fdAbs - 資料夾之絕對路徑
  * @param {Function} [onFile=(fn, st) => st] - 第一趟每取得一個檔案之狀態時同步呼叫，見walkFiles
  * @returns {Promise} resolve為{ files, isBroken, isLost }，files為相對路徑對狀態之Map(第二趟才出現者狀態為null)，isBroken同listStates，isLost為第一趟之檔案或途中消失者是否有未見於第二趟者；失敗時reject原錯誤
  */
-async function listFiles(fd, onFile) {
-    let a = await walkFiles(fd, false, onFile)
-    let b = await walkFiles(fd, true)
+async function listFiles(fd, fdAbs, onFile) {
+    let a = await walkFiles(fd, fdAbs, false, onFile)
+    let b = await walkFiles(fd, fdAbs, true)
     let isLost = [...a.files.keys(), ...a.gone].some((fn) => {
         return !b.files.has(fn) && !b.fds.has(fn)
     })

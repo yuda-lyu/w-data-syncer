@@ -28,6 +28,17 @@
 - 站點:`src/syncByBuffer.mjs`(盤點指令:`git grep --untracked -nE "isHistName\(|fsGetFiles\(|kpState" -- src`;2026-12-29 命中程式 9 處:`isHistName(` 為定義 1、取序號 1、兩區之列舉各 1;凡刪除皆經 `delHist`,盤點 `git grep --untracked -n "delHist(fs" -- src` 命中 4 處).
 - 測試:`test/sync-fs-result.test.mjs`(`describe('by-buffer: a kept history folder that is not a folder or cannot be read')`:連結、目標不存在之連結、無法讀取;恢復後照常;逾保留輪數者只記錄,每輪再試而換回資料夾後即刪除;無關之檔案不動;`WDataSyncer` 恰一則 `error`)、`test/sync-buffer-hist-names.test.mjs`(規則 4、5:各種不符之名稱〔含日曆上不存在之日期〕 × 檔案與資料夾 × 兩區,皆不刪不記;14 碼與 20 碼者照常配對與淘汰;上層於該輪中換成連結者不刪).指令:`npm test`.
 
+## R-BUF-WINNAME-01 Windows 上無法使用之檔名,略過並記錄,不中止本輪
+
+- 來源:2027-01-01 dp2096.檔名為保留裝置名(不帶副檔名,如 `CON`)或以點、空白結尾者,其他程式無法開啟或刪除,`fsCopyFile` 拒絕寫出.改前該輪與其後各輪皆失敗,直到該輪逾 `numKeep`,其間同一來源之其他檔都不同步.
+- 規則:
+  1. `by-buffer` 於列入 `kpFile` 之前以 wsemi `chkPath(name, 'name', { winName: true })` 判定,不合者略過,其餘照常同步;不改以他名寫出.判定與 `fsCopyFile` 之拒收須恰同(多略過者漏同步,少略過者中止本輪),測試以逐名實測比對.非 Windows 不判定.
+  2. 每輪每個檔名記一次 `srLog.error`:`{ event: 'proc-kpFile-fromStorageTempHists', name, msg: 'skip, the file name cannot be used on Windows' }`,不發 `error` 事件,該輪之 `ok` 不變.
+  3. 略過後已無其他檔者,視同下載結果為空(R-SYNC-EMPTY-01):儲存區已有檔而未給 `allowEmptySource: true` 者該輪失敗,儲存區不變.
+  4. 儲存區內既有之同名檔(舊版所寫)視為來源已沒有而刪除.
+- 站點全集:`src/syncByBuffer.mjs` 組 `kpFile` 之處(盤點:`git grep --untracked -n "winName" -- src` 命中 1 處).`by-1to1`、`by-nto1` 刻意不套:不寫出檔案,檔名原樣交給回呼,由回呼略過或改名.檔名含冒號者在 Windows 上成為另一檔之資料流,資料夾列舉不出,不在本規則.
+- 測試:`test/sync-fs-result.test.mjs`(三種檔名、略過後無檔、與 `fsCopyFile` 逐名比對).
+
 ## R-FSRESULT-01 wsemi 檔案函數之結果物件須檢查
 
 - 規則:wsemi 之檔案函數失敗時回傳 `{ error }` 而不拋錯,呼叫點依該步之性質二擇一,不丟棄結果,不自寫 `if (r.error) throw`:
@@ -51,13 +62,13 @@
 | `syncByBuffer.mjs` `hasItem`(來源為空時查儲存區有無項目) | `fs.readdirSync`(拋錯型,同上轉拋;跟進連結,儲存區可為連結) | 已套① | `failed to list fdFromStorage` |
 | `syncByBuffer.mjs` 完成狀態檔 | `fsWriteText` | 已套①(無狀態檔之資料夾視為未完成,續行會刪除本輪下載檔並以舊資料同步) | `failed to write completion state file` |
 | `syncByBuffer.mjs` 暫存區清空 | `fsCleanFolder` | 已套①(殘留舊檔會進儲存區) | `failed to clean fdFromStorageTemp` |
-| `syncByBuffer.mjs` 暫存區複製 | `fsCopyFile` | 已套① | `failed to copy file to fdFromStorageTemp` |
+| `syncByBuffer.mjs` 暫存區複製 | `fsCopyFile` | 已套①(Windows 上無法使用之檔名於列入前即略過,不到此處;R-BUF-WINNAME-01) | `failed to copy file to fdFromStorageTemp` |
 | `syncByBuffer.mjs` 配對清理與 `numKeep` 清理(共 4 處) | `fsDeleteFolder`、`fsDeleteFile` | 已套②(`delHist`;懸空連結自 wsemi 1.9.86 起回 error;指向資料夾之連結亦回 error,不跟進) | `failed to delete history folder`、`failed to delete completion state file` |
 | `sync*.mjs` 各資料夾之建立(盤點 `git grep --untracked -n "ensureFolder(" -- src`:`syncBy1To1.mjs` 2 處、`syncByNTo1.mjs` 1 處、`syncByBuffer.mjs` 2 處〔各選項夾共用一個迴圈;本輪下載夾〕) | `ensureFolder`(`fsCreateFolder` 加 `followLink: true`) | 已套①(2026-12-22 ds1055,原為「刻意不套」):以 `followLink: true` 使指向資料夾之連結視為已存在(原不套之理由:hash 區為目錄連結時建立回 error 而讀寫可用,加檢查會拒收該配置——以 `followLink` 解決,配置不被拒收);路徑為檔案、懸空連結、上層無法建立、無權限或讀不到狀態(wsemi 1.9.128 起)者失敗.`by-1to1`/`by-nto1` 置於既有 `try` 內(失敗記 `event: 'proc'`、`bErr: true`,不呼叫任何使用端函數);`by-buffer` 拋錯(reject) | `failed to create fdFromStorageTempHash`、`failed to create fdSelfStorage`、`failed to create fdFromStorageTempHists`、`failed to create fdFromStorageTempHistStates`、`failed to create fdFromStorageTemp`、`failed to create fdFromStorage`、`failed to create fdFromStorageHash`、`failed to create download folder` |
 | `_syncKit.mjs` `resolveFolders`(各 `sync*.mjs` 建立資料夾之後各呼叫一次) | `fsGetEntryKind`、`fsRealPath` | 已套①(R-FD-LINK-01;實際位置取不到者以 V19 之訊息拒絕) | `failed to create <選項鍵名>` |
 
 - 回傳 Promise 之 `fsSyncFolder`、`fsGetFileBasicHash` 以 reject 呈現,不屬本規則.
-- 路徑內外與重疊判定:重疊一律經 `chkFoldersSeparate`(R-FD-SEPARATE-01),不自寫分段或字串前綴比對.盤點:`git grep --untracked -nE "startsWith\(|path\.relative\(|isAbsolute\(" -- src` 命中 5 處(2026-12-29),皆非路徑內外之判定(`genHistName` 之名稱前綴比對;`parseHash` 之標記;`WDataSourceFromCsv` 以相對路徑為各檔之鍵 1、比對檔案內容 2).不同同步器間之重疊見 R-FD-OWNER-01.
+- 路徑內外與重疊判定:重疊一律經 `chkFoldersSeparate`(R-FD-SEPARATE-01),不自寫分段或字串前綴比對.盤點:`git grep --untracked -nE "startsWith\(|path\.relative\(|isAbsolute\(" -- src` 命中 5 處(2027-01-01),皆非路徑內外之判定(`genHistName` 之名稱前綴比對;`parseHash` 之標記;`WDataSourceFromCsv` 以相對路徑為各檔之鍵 1、比對檔案內容 2).不同同步器間之重疊見 R-FD-OWNER-01.
 - 測試:`test/sync-fs-result.test.mjs`(各站點之固定訊息與 `code`、無系統錯誤碼時不設 `code`、中止時儲存區與快取不變、之後各輪回復;清理刪除之記錄與重試、目錄連結與懸空連結;原子寫入之故障改於 hash 資料夾下之暫存檔寫入呼叫注入).故障以 `node:test` 之 `mock.method(fs, …)` 於指定路徑拋出(wsemi 經同一個 `fs` 物件呼叫).`test/sync-cache-file.test.mjs`(2026-12-22 ds1055:資料夾建立失敗各站〔1to1/nto1 檔占位與 `mkdirSync` EPERM/無 code、順序、buffer 5 個選項夾與本輪下載夾〕、指向資料夾之連結視為已存在、原子寫入〔不縮排之同位元組、無暫存殘留、中途失敗原檔完整、改名失敗〕、BOM、解析失敗之固定訊息與流程).指令:`npm test`.
 
 ## R-STORAGEHASH-01 `by-buffer` 之儲存區 hash 清單與儲存區實際內容一致,清單改變必回報
@@ -106,7 +117,7 @@
 
 - 來源:2026-12-25.以「是否存在」之布林函數(wsemi `fsIsFile`、`fsExists` 等)判定時,占用、無權等取不到狀態者與不存在者同為 `false`.快取檔因此被當成首次執行:全部檔案重送,已移除之檔不再刪除,快取被覆寫.
 - 規則:結果會影響刪除、全量重送或覆寫狀態檔者,以 wsemi `fsGetEntryKind`(分出 `none` 與 `{ error }`)或拋錯型之讀取判定;取不到者該輪以固定訊息失敗(R-FSRESULT-01),下一輪再試.
-- 站點全集(盤點指令:`git grep --untracked -nE "fsGetEntryKind\(|fsRealPath\(|fsIsFolder\(|fsIsPathOverlap\(|fsTreeFolder\(|(readdir|lstat|stat)Sync\(|fs\.promises\.|fsReadJson\(|fsReadText\(" -- src`;2026-12-29 去註解列後命中 29 處;`fsIsFile(`、`fsExists(` 於 `src` 內為 0 處):
+- 站點全集(盤點指令:`git grep --untracked -nE "fsGetEntryKind\(|fsRealPath\(|fsIsFolder\(|fsIsPathOverlap\(|fsTreeFolder\(|(readdir|lstat|stat)Sync\(|fs\.promises\.|fsReadJson\(|fsReadText\(" -- src`;2027-01-01 去註解列後命中 28 處;`fsIsFile(`、`fsExists(` 於 `src` 內為 0 處):
 
 | 站點 | 取不到時 | 判準 |
 |---|---|---|

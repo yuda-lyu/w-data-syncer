@@ -11,7 +11,7 @@
 | 檔案 CSV 來源供給器 | `src/WDataSourceFromCsv.mjs`、`src/_csvKit.mjs` | `test/sfcsv*.test.mjs` | R-TRACE-01、R-CSV-BLANKROW-01、R-CSV-HEADS-01、R-CSV-ERROR-01、R-CSV-SELECT-01、R-CSV-STABLE-01、R-CSV-RETRY-01、R-CSV-READD-01、R-SYNC-COMMIT-01 | 完成;wsemi `fsWatchFolder` 之事件原樣轉送 `opt.onTrace`;檔首 BOM 去除一個,各欄依 `heads` 順序對應,空列剔除,超出 `heads` 而整份檔案皆空之欄不輸出;記憶體只存可比對之資料,各檔以相對路徑為鍵;首次載入失敗者於檔案修正後之下一次變更視同首次載入;`select()` 列舉磁碟現況並逐檔確認,有不同者先載入、重讀或移除,各檔皆於呼叫之後確認過即回傳,其間有檔案消失、少了列(含經 `converter` 後才少者),或從未載入之檔於首次載入之前又有附加以外之異動者,全部重新確認(至多 5 次;不斷有新檔寫入時不會一直不回傳,寫入期間讀不到之新檔則仍計為重新確認),無法列舉、有檔案尚無可用資料、讀不到或仍在寫入者拒絕;`clear()` 之後一律拒絕;`converter` 回傳非陣列者視為該檔失敗;監看資料夾之名稱為監看者固定略過者,建立時拋錯;檔案已寫完(最後之時刻距今或狀態不變達 2 秒)才讀;讀取失敗自行重試,同一原因只通報一次;已載入之檔再次收到新增者只送出差異;錯誤有 `error` 監聽器者發事件,沒有者輸出至 console(遮憑證) |
 | 比對拋錯時三站點之狀態安全 | `src/syncByOrm.mjs`、`src/syncBy1To1.mjs`、`src/syncByNTo1.mjs` | `test/sync-diff-throw.test.mjs`(回歸防線) | R-SYNC-COMMIT-01 | 完成;比對拋錯時目標零寫入、快取不變,下一輪對未變之狀態比對;`by-1to1`/`by-nto1` 比對拋錯時不呼叫 `funPreEnd` |
 | `by-buffer` 之列舉層數(wsemi 1.9.80 起列舉函數第 2 參數為 `opt`) | `src/syncByBuffer.mjs`(4 處 `fsTreeFolder`,皆 `{ levelLimit: 1 }`) | `test/sync-buffer-levels.test.mjs`(P1~P5 共 5 案);既有 18 處測試輔助呼叫亦改為 `{ levelLimit: 1 }` | R-FSLEVEL-01 | 完成(2026-11-26);`wsemi` 下限 `^1.9.80`;變異 15 項皆擊殺;`dist/` 與 `docs/` 內為打包之舊 wsemi,待發布重新產製 |
-| 檔案操作失敗之處置(wsemi `{ error }` 結果物件) | `src/syncByBuffer.mjs`、`src/syncBy1To1.mjs`、`src/syncByNTo1.mjs`、`src/WDataSyncer.mjs`(日誌 `code`) | `test/sync-fs-result.test.mjs`(46 案) | R-FSRESULT-01 | 完成(2026-11-30):讀寫 hash 快取/儲存區 hash、複製、完成狀態檔、暫存區清空失敗以固定訊息中止(系統錯誤碼在 `code`);下載歷史清理刪除失敗記 `srLog.error` 而不中止,之後各輪重試;README〈Breaking changes〉已記 |
+| 檔案操作失敗之處置(wsemi `{ error }` 結果物件) | `src/syncByBuffer.mjs`、`src/syncBy1To1.mjs`、`src/syncByNTo1.mjs`、`src/WDataSyncer.mjs`(日誌 `code`) | `test/sync-fs-result.test.mjs`(54 案) | R-FSRESULT-01 | 完成(2026-11-30):讀寫 hash 快取/儲存區 hash、複製、完成狀態檔、暫存區清空失敗以固定訊息中止(系統錯誤碼在 `code`);下載歷史清理刪除失敗記 `srLog.error` 而不中止,之後各輪重試;README〈Breaking changes〉已記 |
 | `by-buffer` 儲存區 hash 清單(`useStorageHash`) | `src/syncByBuffer.mjs`(`fsGetFiles`、`readStorageHash`、同步前建立與同步後比對) | `test/sync-buffer-hash.test.mjs`(25 案)、`test/sync-buffer-levels.test.mjs` P1 | R-STORAGEHASH-01 | 完成(2026-11-30):每輪比對清單與實際內容(順序不計),寫入失敗後下一輪重算並回報;儲存區無法列舉者拋固定訊息;README〈Breaking changes〉已記 |
 | 取快取檔、儲存區 hash 檔之狀態失敗者該輪失敗,不視同不存在 | `src/_syncKit.mjs`(`readHashCache`)、`src/syncByBuffer.mjs` | `test/sync-cache-file.test.mjs`、`test/sync-buffer-hash.test.mjs` | R-READFAIL-01、R-CACHE-READ-01、R-STORAGEHASH-01 | 完成;判定目標檔是否為同一檔(`genSameTargets`)而取狀態失敗者,該檔之刪除記為失敗、下一輪重做 |
 | 來源為空之判定(`allowEmptySource`);新增以失敗結束者不算舊資料,處理中斷者仍算 | `src/_syncKit.mjs`(`chkSrcFiles`)、`src/syncByBuffer.mjs`(`hasItem`) | `test/sync-empty-source.test.mjs` | R-SYNC-EMPTY-01、R-SYNC-NONARRAY-01 | 完成 |
@@ -23,10 +23,18 @@
 | `opt` 於呼叫當下讀取一次;使用端函數讀不到者該輪失敗;非一般物件之 `opt` 每輪失敗 | `src/WDataSyncer.mjs`、`src/sync*.mjs` | `test/syncer_opt_snapshot.test.mjs` | R-OPT-READ-01 規則 11～14 | 完成 |
 | 於觀察回調或紀錄函數內 `clear()` 者不再開始一輪、不送 `warn` | `src/WDataSyncer.mjs` | `test/syncer_clear.test.mjs` | R-SYNCER-CLEAR-01 | 完成 |
 | 來源、狀態與儲存資料夾為連結者以其實際位置全程使用 | `src/_syncKit.mjs`(`resolveFolders`) | `test/sync-link-folder.test.mjs` | R-FD-LINK-01 | 完成;CSV 來源之監看資料夾由監看者與 `select()` 於當下跟進連結(R-CSV-SELECT-01) |
+| 相對路徑於呼叫當時定案,其後切換工作目錄者不受影響 | `src/_absPath.mjs`、`src/sync*.mjs`、`src/WDataSyncer.mjs`、`src/WDataSourceFromCsv.mjs`、`src/_csvKit.mjs` | `test/sync-path-at-call.test.mjs` | R-PATH-ABS-01 | 完成;記於紀錄之路徑維持使用端所給之寫法,交給回呼者亦同,只在工作目錄已切換時改為絕對路徑 |
 | 交給使用端之資料為複本;使用端清單逐項檢查 | `src/_syncKit.mjs`(`copyData`、`chkItems`) | `test/sync-copies.test.mjs`、`test/sfcsv_convert.test.mjs` | R-DATA-COPY-01、R-SRC-ITEM-01 | 完成 |
 | CSV 來源之 `converter` 每次載入一次、`clear()` 後不再讀檔、等待多檔 | `src/WDataSourceFromCsv.mjs`(`convert`、`getFrom`、`pickFmt`、`chkCleared`、`rests`) | `test/sfcsv_convert.test.mjs`、`test/sfcsv_convert_from.test.mjs`、`test/sfcsv_clear.test.mjs` | R-CSV-CONVERT-01、R-CSV-CLEAR-01、R-CSV-WAIT-01 | 完成 |
 | 觀察回調(`opt.onTrace`)測試 | 同上 | `test/syncer_trace.test.mjs`(P1~P4:事件順序與內容、鎖、出錯、bErr、clear、五種回調)、`test/sfcsv_trace.test.mjs` | R-TRACE-01 | 完成 |
 | 事件派發之監聽者隔離 | `src/WDataSyncer.mjs`(`emitWait`、`reportError`)、`src/WDataSourceFromCsv.mjs`(`emitChange`) | `test/syncer_listener.test.mjs`(15 案)、`test/sfcsv_listener.test.mjs`(6 案) | R-EVEMIT-01 | 完成(2026-12-09):對外事件皆經 wsemi `evEmit`,監聽器拋錯或 reject 不使其後事件遺失,同一事件之其餘監聽器照呼叫(等待型之同步拋錯除外);`WDataSyncer` 之監聽器出錯記 `srLog.error`、該輪 `ok=false`、發 `error` 事件;等待型事件無監聽器不等待;README〈Breaking changes〉已記;邊界見 R-EVEMIT-01 |
+
+## 修正輪 dp2096(2027-01-01)現況
+
+- 晚於 1.0.127(`package.json` 之 `version` 未動);對外行為變更記於 README〈Breaking changes〉.
+- 內容:相對路徑於呼叫或建立當時定案(R-PATH-ABS-01);`by-buffer` 於 Windows 略過無法使用之檔名並記錄(R-BUF-WINNAME-01).
+- 測試:新增 `sync-path-at-call`(22 案),`sync-fs-result` 現為 54 案;對改前之 `src`,前者 10 案、後者 5 案轉紅(其餘為對照).`sfcsv_disk` 增 4 案(兩趟列舉之狀態與途中恢復、他檔轉換期間仍持續觀察),為變異檢查所補,釘住既有行為,非本輪之行為改變.
+- 驗證:wsemi 1.9.136 全套 `npm test` 1354 passing、0 failing、0 pending;eslint(`src`、`test`)0 錯誤;改動行之機械變異 295 項(未抽樣)首輪殺 266,存活 29 項以既有測試重跑與補 6 案後 26 項轉被殺、3 項等價附證據.
 
 ## 修正輪 js1982(2026-12-31)現況
 
@@ -57,7 +65,8 @@
 - `by-buffer` `useStorageHash`:儲存區內非檔案之變動(如外來子資料夾被刪)不在清單內,該輪寫入失敗者下一輪不因此回報.
 - `by-buffer` `useStorageHash`:每輪對儲存區各檔計算 md5(大型儲存區之耗時隨之增加;任一檔無法讀取時該輪失敗,同步回報無異動之輪亦然).
 - `WDataSourceFromCsv` 之 `ltdtDiffByKey(ltdtOld, ltdtNew)` 不可達非陣列輸入(依據見 R-SYNC-NONARRAY-01 站點表),未加檢查;`w-data-csv` 之 `parseCsv` 回傳契約若改變須重審.
-- `by-buffer` 於 Windows 下載到名為保留裝置名(不含副檔名)或以點、空白結尾之檔者:晚於 1.0.122 起該輪以 `failed to copy file to fdFromStorageTemp`(無 `code`)失敗,其後各輪亦同,直到該輪逾 `numKeep`(預設 10);儲存區不變(wsemi 1.9.128 起不寫出此類名稱).`by-1to1`、`by-nto1` 不寫出檔案,把檔名原樣交給回呼,由回呼略過或改名.測試:`test/sync-fs-result.test.mjs`.
+- `by-buffer` 於 Windows 下載到名為保留裝置名(不含副檔名)或以點、空白結尾之檔者:晚於 1.0.127 起略過該檔並記錄,其餘照常同步(R-BUF-WINNAME-01).`by-1to1`、`by-nto1` 不寫出檔案,把檔名原樣交給回呼,由回呼略過或改名.測試:`test/sync-fs-result.test.mjs`.
+- 監看資料夾之上層名稱含點者(如 `v1.0/csv`),名為 `b.swp` 一類之檔異動時沒有事件,而 `select()` 照常列出:wsemi 1.9.135 起監看者以絕對路徑判定略過與否,本套件仍以使用端所給之寫法判定(回饋 #27).
 - 測試期望依 wsemi 1.9.128 寫定(狀態不合之錯誤帶 `code`、讀不到資料夾狀態即失敗);以較舊之 wsemi 執行時 `sync-cache-file` 18 案、`sync-fs-result` 11 案、`sync-buffer-hash` 2 案為紅.
 - 來源清單只缺一部分者,視為那幾個檔案已移除,無從分辨(R-SYNC-EMPTY-01).
 - `by-orm` 之 `ksDelWait` 只在記憶體內:行程於新增之後、刪除之前結束,且目標筆數因此多於來源者,重啟後每輪略過,只有 `srLog.info` 之紀錄;須人工刪除多出之列,或等來源筆數追上(R-ORM-CONFIRM-01).

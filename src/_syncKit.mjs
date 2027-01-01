@@ -272,14 +272,15 @@ function ensureFolder(fd, msg) {
  * 將本身為連結(符號連結、junction)之資料夾換成其實際位置，供該輪全程使用：部分檔案函數不接受連結，或對連結只複製而不刪除多出之檔；一輪之中連結改指他處者亦不影響該輪。須於各資料夾皆已存在之後呼叫
  * @private
  * @param {Object} kpFd - 選項鍵名對資料夾路徑之物件
+ * @param {Function} abs - 轉為絕對路徑之函數，見genPathFixer
  * @returns {Object} 回傳新物件，不是連結者維持原寫法(傳給使用端之路徑因而與所給者一致)；連結之實際位置取不到者拋錯，訊息不帶路徑
  */
-function resolveFolders(kpFd) {
+function resolveFolders(kpFd, abs) {
     let r = {}
     for (let [name, fd] of Object.entries(kpFd)) {
         r[name] = fd
-        if (chkFsResult(fsGetEntryKind(fd), `failed to create ${name}`) === 'link') {
-            r[name] = fsRealPath(fd)
+        if (chkFsResult(fsGetEntryKind(abs(fd)), `failed to create ${name}`) === 'link') {
+            r[name] = fsRealPath(abs(fd))
             if (r[name] === null) {
                 throw new Error(`invalid opt.${name}: must be a path whose real location can be read`)
             }

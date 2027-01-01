@@ -3,6 +3,7 @@ import path from 'path'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import map from 'lodash-es/map.js'
+import mapValues from 'lodash-es/mapValues.js'
 import filter from 'lodash-es/filter.js'
 import size from 'lodash-es/size.js'
 import sortBy from 'lodash-es/sortBy.js'
@@ -30,7 +31,9 @@ import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import chkPath from 'wsemi/src/chkPath.mjs'
 import { getSrLog, getErrFields, chkFoldersSeparate, ensureFolder, resolveFolders, writeJsonFile, secSince } from './_syncKit.mjs'
+import { genPathFixer } from './_absPath.mjs'
 
 
 function fsGetFiles(fd, msg) {
@@ -152,7 +155,10 @@ function genHistName(fdHists, fdHistStates) {
 
 
 //own, 內部參數, 由WDataSyncer給予之狀態資料夾登記函數, 單獨呼叫本函數者不登記
-let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
+let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {}, paths = genPathFixer() } = {}) => {
+
+    //abs, given, 各資料夾於呼叫當時定案: 存取檔案用abs, 交給使用端函數用given
+    let { abs, given } = paths
 
     //funGetFiles
     if (!isfun(funGetFiles)) {
@@ -200,18 +206,19 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
     }
 
     //check, 各資料夾重疊時, 清空或刪除其一會刪掉另一個之檔案
-    chkFoldersSeparate(kpFd)
+    chkFoldersSeparate(mapValues(kpFd, abs))
 
     //ensureFolder
     each(kpFd, (fd, name) => {
-        ensureFolder(fd, `failed to create ${name}`)
+        ensureFolder(abs(fd), `failed to create ${name}`)
     })
 
-    //resolveFolders, 其後只用解析連結後之位置
-    let { fdFromStorageTempHists, fdFromStorageTempHistStates, fdFromStorageTemp, fdFromStorage, fdFromStorageHash } = kpFd = resolveFolders(kpFd)
+    //resolveFolders, 其後只用解析連結後之位置; kpFd維持使用端所給之寫法, 只供交給使用端函數, 其餘皆用絕對路徑
+    kpFd = resolveFolders(kpFd, abs)
+    let { fdFromStorageTempHists, fdFromStorageTempHistStates, fdFromStorageTemp, fdFromStorage, fdFromStorageHash } = mapValues(kpFd, abs)
 
     //own, 登記狀態資料夾, 已由他同步器使用者拋錯
-    own(Object.values(kpFd))
+    own(Object.values(mapValues(kpFd, abs)))
 
     //fdsReal, 下載歷史區與歷史狀態區於本輪開始時之實際位置, 供刪除前確認; 實際位置取不到者, 其後之列舉(fsTreeFolder)亦失敗而走不到刪除
     let fdsReal = map([fdFromStorageTempHists, fdFromStorageTempHistStates], fsRealPath)
@@ -229,8 +236,8 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
     // console.log('fdn', fdn)
 
     //fdDw
-    let fdDw = `${fdFromStorageTempHists}/${fdn}` //此為資料夾
-    ensureFolder(fdDw, 'failed to create download folder')
+    let fdDw = `${kpFd.fdFromStorageTempHists}/${fdn}` //此為資料夾
+    ensureFolder(abs(fdDw), 'failed to create download folder')
 
     //vfpsDw
     let vfpsDw = []
@@ -240,19 +247,19 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
         //funProcGetFilesBefore
         if (isfun(funProcGetFilesBefore)) {
             srLogInfo({ event: `proc-funProcGetFilesBefore`, msg: 'start...' })
-            await funProcGetFilesBefore(fdDw)
+            await funProcGetFilesBefore(given(fdDw))
             srLogInfo({ event: `proc-funProcGetFilesBefore`, msg: 'done' })
         }
 
         //funGetFiles
         srLogInfo({ event: `proc-funGetFiles`, msg: 'start...' })
-        vfpsDw = await funGetFiles(fdDw, opt)
+        vfpsDw = await funGetFiles(given(fdDw), opt)
         srLogInfo({ event: `proc-funGetFiles`, msg: 'done' })
 
         //funProcGetFilesAfter
         if (isfun(funProcGetFilesAfter)) {
             srLogInfo({ event: `proc-funProcGetFilesAfter`, msg: 'start...' })
-            vfpsDw = await funProcGetFilesAfter(fdDw, vfpsDw)
+            vfpsDw = await funProcGetFilesAfter(given(fdDw), vfpsDw)
             srLogInfo({ event: `proc-funProcGetFilesAfter`, msg: 'done' })
         }
 
@@ -368,6 +375,9 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
     if (true) {
         srLogInfo({ event: `proc-kpFile-fromStorageTempHists`, msg: 'start...' })
 
+        //namesSkip, 因檔名而略過者, 同一檔名於各輪皆有者只記錄一次
+        let namesSkip = new Set()
+
         each(vfds, (vfd) => {
 
             //vfpsHash, 歷史夾不是資料夾(如已換成連結)或無法讀取者中止本輪而不動儲存區: 略過者, 只存在於該輪之檔會自儲存區被移除
@@ -377,12 +387,23 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
             //update kpFile
             //  先移除再加入使次序依最近之輪, 其後依此次序複製: 不分大小寫之檔案系統上, 只差大小寫之檔名為同一檔, 須由最近一輪者最後寫入
             each(vfpsHash, (vfpHash) => {
+
+                //check, 執行於Windows而檔名為其他程式無法開啟或刪除者(保留裝置名, 以點或空白結尾), 複製必遭拒: 略過而不中止本輪, 亦不改以他名寫出
+                if (chkPath(vfpHash.name, 'name', { winName: true }) !== '') {
+                    namesSkip.add(vfpHash.name)
+                    return
+                }
+
                 kpFile.delete(vfpHash.name)
                 kpFile.set(vfpHash.name, vfpHash.path)
             })
 
         })
         // console.log('kpFile', kpFile)
+
+        namesSkip.forEach((name) => {
+            srLogError({ event: `proc-kpFile-fromStorageTempHists`, name, msg: 'skip, the file name cannot be used on Windows' })
+        })
 
         //num
         let num = kpFile.size
@@ -444,7 +465,7 @@ let syncByBuffer = async (funGetFiles, opt = {}, { own = () => {} } = {}) => {
         srLogInfo({ event: `proc-funSyncStorage-fromStorageTemp-to-fromStorage`, msg: 'start...' })
 
         //fsSyncFolder
-        bChange = await funSyncStorage(fdFromStorageTemp, fdFromStorage, vfpsDw)
+        bChange = await funSyncStorage(given(kpFd.fdFromStorageTemp), given(kpFd.fdFromStorage), vfpsDw)
 
         //check
         if (!isbol(bChange)) {

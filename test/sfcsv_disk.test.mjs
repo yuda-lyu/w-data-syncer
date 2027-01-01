@@ -152,9 +152,9 @@ describe('sfcsv_disk', function() {
             let s = mk({}, {}, { sub: 'src' })
             await s.ready()
             let seen = s.rec.events.filter((e) => e.type === 'watch-emit' && e.kind === 'add').map((e) => path.relative(`${fdRoot}/src`, e.fp)).sort()
-            let { files, isBroken } = await listStates(`${fdRoot}/src`)
+            let { files, isBroken } = await listStates(`${fdRoot}/src`, `${fdRoot}/src`)
             assert.deepEqual([[...files.keys()].sort(), isBroken], [seen, false])
-            assert.deepEqual(await listFiles(`${fdRoot}/src`), { files, isBroken: false, isLost: false })
+            assert.deepEqual(await listFiles(`${fdRoot}/src`, `${fdRoot}/src`), { files, isBroken: false, isLost: false })
             let has = (name) => files.has(path.normalize(name))
             assert.deepEqual(['z.tmp', 'no-ext', '.h.csv', 'y.swp', 'j1/in/e2.csv', 'j1/j2/f1.csv'].map(has), [true, true, true, true, true, true])
             assert.deepEqual(['x.csv~', '.y.csv.swp', 'sub/d~/x.csv', 'v1.0/y.swp', 'sub/toRoot/a.csv'].map(has), [false, false, false, false, false])
@@ -163,6 +163,45 @@ describe('sfcsv_disk', function() {
             }
             assert.equal((await sel(s)).length, seen.length)
         })
+
+        it('[R] should have their states by the first pass, and none for a file that only the second pass finds', async function() {
+            aged()
+            file('src/a.csv', 'a1,1\n')
+            file('src/sub/b.csv', 'b1,1\n')
+            let fd = `${fdRoot}/src`
+            let b = path.normalize('sub/b.csv')
+            let sorted = ({ files }) => [...files].sort(([p], [q]) => p < q ? -1 : 1)
+            let sts = ['a.csv', b].map((fn) => [fn, getState(path.join(fd, fn))])
+            assert.deepEqual(sorted(await listStates(fd, fd)), sts)
+
+            //取得a.csv之狀態時, 監看資料夾本層已列完, 此時才新增者只見於第二趟
+            let r = await listFiles(fd, fd, (fn, st) => {
+                if (fn === 'a.csv') {
+                    file('src/n.csv', 'n1,1\n')
+                }
+                return st
+            })
+            assert.deepEqual([sorted(r), r.isBroken, r.isLost], [[sts[0], ['n.csv', null], sts[1]], false, false])
+        })
+
+        //goes: [名稱, 第一趟時得知其不在之函數, 位置], 第二趟時已恢復
+        for (let [name, fun, at] of [['a folder in it', 'readdir', 'src/sub'], ['the watched folder', 'realpath', 'src']]) {
+            it(`[R] should be all found, but not be taken as complete, when ${name} is away at the first pass only`, async function() {
+                aged()
+                file('src/a.csv', 'a1,1\n')
+                file('src/sub/b.csv', 'b1,1\n')
+                let num = 0
+                patch(fs.promises, fun, (real) => async (p, ...args) => {
+                    if (isAt(p, at) && num === 0) {
+                        num++
+                        throw mkErr('ENOENT')
+                    }
+                    return real(p, ...args)
+                })
+                let r = await listFiles(`${fdRoot}/src`, `${fdRoot}/src`)
+                assert.deepEqual([num, [...r.files.keys()].sort(), r.isBroken, r.isLost], [1, ['a.csv', path.normalize('sub/b.csv')], true, false])
+            })
+        }
 
         it('[R] should be given after the whole folder is replaced by another one, although no event is sent for it', async function() {
             aged()
@@ -1780,6 +1819,37 @@ describe('sfcsv_disk', function() {
             await s.tick(2)
             assert.equal(await stateOf(pm), 'pending')
             clock.advance(2000)
+            assert.deepEqual([await pm, await pmNext], [1, 2].map(() => [...w.rows(), 'b1=2']))
+        })
+
+        it('[R] should still be watched while a slow converter of another file runs, and be read right after it when 2 seconds have passed since the last change', async function() {
+            aged()
+            let hold = createHold()
+            let s = mk({ 'a.csv': 'a1,1\n', 'b.csv': 'b1,1\n' }, { converter: hold.converter })
+            assert.deepEqual(await sel(s), ['a1=1', 'b1=1'])
+            await s.ready()
+            clock.freeze()
+            let w = appender('a.csv')
+            w.append()
+            let pm = sel(s)
+            pm.catch(() => {})
+            await s.tick(2)
+            assert.equal(await stateOf(pm), 'pending')
+
+            //b.csv之轉換占用佇列期間, a.csv又寫入一次, 其後滿2秒沒有異動
+            hold.arm('b1')
+            s.write('b.csv', 'b1,2\n')
+            let pmNext = sel(s)
+            pmNext.catch(() => {})
+            await hold.started('b1')
+            clock.advance(1000)
+            w.append()
+            await s.tick(2)
+            clock.advance(2000)
+            await s.tick(2)
+            hold.open('b1')
+
+            //時鐘停住, 若於輪到時才開始觀察則永不讀取
             assert.deepEqual([await pm, await pmNext], [1, 2].map(() => [...w.rows(), 'b1=2']))
         })
 

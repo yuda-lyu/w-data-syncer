@@ -73,7 +73,7 @@
   8. **拒絕之固定訊息**(不含路徑;有系統錯誤碼者設於 `code`):路徑不是既有資料夾者(含初次掃描後才消失)`failed to select: the watched path is not an existing folder`;`clear()` 之後 `failed to select: the source is cleared`;其餘 `failed to select: some csv files are not loaded`(有檔案尚無可用資料、讀不到現況、規則 5、7、寫入中逾時〔R-CSV-STABLE-01〕).
   9. 一次呼叫內,其後已試過而失敗之檔不再試(以呼叫當時之失敗序號 `n0` 判定):讀取類失敗與尚無可用資料者拒絕;曾載入成功而內容改壞者視為已確認,回其上一份有效內容.
   10. **`clear()`**:等待中與其後之呼叫一律拒絕,不回傳最後之資料.關閉途中之核對未必完成,回傳即可能缺列而使下游刪除;需要最後之資料者於其前呼叫.列舉途中呼叫者,其餘檔案之內容不再讀取(`onFile` 先判 `cleared`,2026-12-25):讀取為同步,檔多或檔大時會占住事件迴圈,而其結果不使用.讀檔、轉換與事件之處置見 R-CSV-CLEAR-01.
-  11. **監看資料夾之名稱**符合監看者固定略過之樣式者,建立時同步拋 `invalid fd: the folder name is ignored by the watcher`(`isIgnored`,於 `fsWatchFolder` 之前):監看者對它不發任何檔案事件.判定與監看者相同:未轉為絕對路徑之整個路徑,保留結尾之斜線(故 `data~/` 不在此列).
+  11. **監看資料夾之名稱**符合監看者固定略過之樣式者,建立時同步拋 `invalid fd: the folder name is ignored by the watcher`(`isIgnored`,於 `fsWatchFolder` 之前):監看者對它不發任何檔案事件.判定以使用端所給之整個路徑為準(不轉絕對路徑),保留結尾之斜線(故 `data~/` 不在此列).wsemi 1.9.135 起監看者改以絕對路徑判定,上層名稱含點者兩者不同,見 `state.md`〈已知缺口與待辦〉.
   12. `ino` 不列入狀態比對:三個時刻已足以分辨(改名搬入者 ctime 為搬入當下),而部分網路磁碟之 `ino` 每次不同,列入即永遠拒絕.
   13. 等待期間以它為來源之 `by-orm` 只發 `warn`(R-SYNC-LOCK-01),不發 `error`.
   14. `converter` 內等待同一供給器之 `select()` 者互等而不落定:JSDoc、README 註明,不偵測.

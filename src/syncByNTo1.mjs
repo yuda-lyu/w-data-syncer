@@ -6,10 +6,14 @@ import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
 import { getSrLog, getErrFields, callUserFun, copyData, chkSrcFiles, ensureFolder, resolveFolders, readHashCache, diffHashs, secSince } from './_syncKit.mjs'
+import { genPathFixer } from './_absPath.mjs'
 
 
 //own, 內部參數, 由WDataSyncer給予之狀態資料夾登記函數, 單獨呼叫本函數者不登記
-let syncByNTo1 = async (opt = {}, { own = () => {} } = {}) => {
+let syncByNTo1 = async (opt = {}, { own = () => {}, paths = genPathFixer() } = {}) => {
+
+    //abs, 資料夾於呼叫當時定案
+    let { abs } = paths
 
     //srLogInfo, srLogError
     let { srLogInfo, srLogError } = getSrLog(opt)
@@ -44,28 +48,29 @@ let syncByNTo1 = async (opt = {}, { own = () => {} } = {}) => {
         let allowEmptySource = rd.strict('allowEmptySource', false, isbol, 'a boolean')
 
         //資料夾建立失敗(路徑為檔案、懸空連結、上層無法建立、無權限等)即以固定訊息中止本輪, 不續行呼叫使用端函數, 由下方catch記錄(系統錯誤碼設於code)
-        ensureFolder(fdFromStorageTempHash, 'failed to create fdFromStorageTempHash')
+        ensureFolder(abs(fdFromStorageTempHash), 'failed to create fdFromStorageTempHash')
 
         //resolveFolders, 其後只用解析連結後之位置
-        ;({ fdFromStorageTempHash } = resolveFolders({ fdFromStorageTempHash }))
+        ;({ fdFromStorageTempHash } = resolveFolders({ fdFromStorageTempHash }, abs))
 
         //own, 登記狀態資料夾, 已由他同步器使用者拋錯
-        own([fdFromStorageTempHash])
+        own([abs(fdFromStorageTempHash)])
 
         //fpHash
-        let fpHash = `${fdFromStorageTempHash}/hash.json`
+        let fpHash = `${abs(fdFromStorageTempHash)}/hash.json`
 
         //hashsOld, 讀不到或內容不符者拋錯由下方catch記錄並中止本輪, 不視同首次執行
         let hashsOld = readHashCache(fpHash)
 
-        //vfps
+        //vfps, 各檔之相對路徑以呼叫funGetVfpsSrc當時之工作目錄為準
+        let { abs: absSrc } = genPathFixer()
         let vfps = await funGetVfpsSrc()
         chkSrcFiles(vfps, hashsOld, allowEmptySource)
 
         //hashsNew
         let hashsNew = []
         await pmSeries(vfps, async(v) => {
-            let hash = await fsGetFileBasicHash(v.path, { type: 'md5' })
+            let hash = await fsGetFileBasicHash(absSrc(v.path), { type: 'md5' })
             hashsNew.push({
                 id: v.name,
                 hash,

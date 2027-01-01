@@ -1,5 +1,6 @@
 import filter from 'lodash-es/filter.js'
 import get from 'lodash-es/get.js'
+import mapValues from 'lodash-es/mapValues.js'
 import size from 'lodash-es/size.js'
 import isEqual from 'lodash-es/isEqual.js'
 import isbol from 'wsemi/src/isbol.mjs'
@@ -12,10 +13,14 @@ import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import getFileName from 'wsemi/src/getFileName.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
 import { getSrLog, getErrFields, callUserFun, chkSrcFiles, chkFoldersSeparate, ensureFolder, resolveFolders, readHashCache, diffHashs, genSameTargets, secSince } from './_syncKit.mjs'
+import { genPathFixer } from './_absPath.mjs'
 
 
 //own, 內部參數, 由WDataSyncer給予之狀態資料夾登記函數, 單獨呼叫本函數者不登記
-let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
+let syncBy1To1 = async (opt = {}, { own = () => {}, paths = genPathFixer() } = {}) => {
+
+    //abs, given, 各資料夾於呼叫當時定案: 存取檔案用abs, 交給使用端函數用given, 紀錄維持使用端所給之寫法
+    let { abs, given } = paths
 
     //srLogInfo, srLogError
     let { srLogInfo, srLogError } = getSrLog(opt)
@@ -58,22 +63,22 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
 
         //fdSrcStorage, 來源端檔案儲存區, 須已存在, 可為指向資料夾之連結
         let fdSrcStorage = rd.read('fdSrcStorage')
-        if (!fsIsFolder(fdSrcStorage, { followLink: true })) {
+        if (!isestr(fdSrcStorage) || !fsIsFolder(abs(fdSrcStorage), { followLink: true })) {
             throw new Error('invalid opt.fdSrcStorage: must be an existing directory')
         }
 
         //check, 各資料夾重疊時, 刪除或寫入其一會動到另一個之檔案
-        chkFoldersSeparate({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage })
+        chkFoldersSeparate(mapValues({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage }, abs))
 
         //資料夾建立失敗(路徑為檔案、上層無法建立、無權限等)即以固定訊息中止本輪, 不續行呼叫使用端函數, 由下方catch記錄(系統錯誤碼設於code)
-        ensureFolder(fdFromStorageTempHash, 'failed to create fdFromStorageTempHash')
-        ensureFolder(fdSelfStorage, 'failed to create fdSelfStorage')
+        ensureFolder(abs(fdFromStorageTempHash), 'failed to create fdFromStorageTempHash')
+        ensureFolder(abs(fdSelfStorage), 'failed to create fdSelfStorage')
 
         //resolveFolders, 其後只用解析連結後之位置
-        ;({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage } = resolveFolders({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage }))
+        ;({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage } = resolveFolders({ fdSrcStorage, fdFromStorageTempHash, fdSelfStorage }, abs))
 
         //own, 登記狀態資料夾, 已由他同步器使用者拋錯; fdSrcStorage只讀, fdSelfStorage只刪自己快取內之檔, 皆可共用而不登記
-        own([fdFromStorageTempHash])
+        own([abs(fdFromStorageTempHash)])
 
         //callFunPreEnd
         let callFunPreEnd = async() => {
@@ -94,19 +99,20 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
         }
 
         //fpHash
-        let fpHash = `${fdFromStorageTempHash}/hash.json`
+        let fpHash = `${abs(fdFromStorageTempHash)}/hash.json`
 
         //hashsOld, 讀不到或內容不符者拋錯由下方catch記錄並中止本輪, 不視同首次執行
         let hashsOld = readHashCache(fpHash)
 
-        //vfps
+        //vfps, 各檔之相對路徑以呼叫funGetVfpsSrc當時之工作目錄為準
+        let { abs: absSrc } = genPathFixer()
         let vfps = await funGetVfpsSrc()
         chkSrcFiles(vfps, hashsOld, allowEmptySource)
 
         //hashsNew
         let hashsNew = []
         await pmSeries(vfps, async(v) => {
-            let hash = await fsGetFileBasicHash(v.path, { type: 'md5' })
+            let hash = await fsGetFileBasicHash(absSrc(v.path), { type: 'md5' })
             hashsNew.push({
                 id: v.name,
                 hash,
@@ -157,7 +163,7 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
             srLogInfo({ event: `proc-add-call-funProc`, fnSrc: fn, fpSrc, fnTar: fn, fpTar, msg: 'start...' })
 
             //funProc, 經callUserFun呼叫: 同步回傳值、Promise、thenable、同步拋錯、非同步拒絕皆同一處置(記錄錯誤事件, 該檔於快取內留為未完成而於下一輪重做)
-            let rp = await callUserFun('funProc', funProc, { fn, fpSrc, fpTar }, 'add')
+            let rp = await callUserFun('funProc', funProc, { fn, fpSrc: given(fpSrc), fpTar: given(fpTar) }, 'add')
                 .then((v) => {
                     idsDone.add(fn)
                     return v
@@ -191,7 +197,7 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
             //不複製舊檔 fpTar 至 fpTarOld, 因 fpTar 會有改名問題, 若 modify 須提供變更前後檔案, 由呼叫處自行處理
 
             //funProc
-            let rp = await callUserFun('funProc', funProc, { fn, fpSrc, fpTar }, 'modify')
+            let rp = await callUserFun('funProc', funProc, { fn, fpSrc: given(fpSrc), fpTar: given(fpTar) }, 'modify')
                 .then((v) => {
                     idsDone.add(fn)
                     return v
@@ -214,7 +220,7 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
         })
 
         //getSameTargets, 取得與某檔名之目標檔為同一個之仍在來源之各檔名
-        let getSameTargets = genSameTargets(fdSelfStorage, hashsNew.map((v) => v.id))
+        let getSameTargets = genSameTargets(abs(fdSelfStorage), hashsNew.map((v) => v.id))
 
         await pmSeries(r.del, async(v) => {
 
@@ -252,7 +258,7 @@ let syncBy1To1 = async (opt = {}, { own = () => {} } = {}) => {
             srLogInfo({ event: `proc-remove-call-funRemove`, fnSrc: '', fpSrc: '', fnTar: fn, fpTar, msg: 'start...' })
 
             //funRemove
-            let rp = await callUserFun('funRemove', funRemove, { fn, fpSrc: '', fpTar }, 'remove')
+            let rp = await callUserFun('funRemove', funRemove, { fn, fpSrc: '', fpTar: given(fpTar) }, 'remove')
                 .then((v) => {
                     idsDone.add(fn)
                     return v

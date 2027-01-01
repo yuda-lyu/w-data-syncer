@@ -14,6 +14,7 @@ import syncByBuffer from './syncByBuffer.mjs'
 import syncBy1To1 from './syncBy1To1.mjs'
 import syncByNTo1 from './syncByNTo1.mjs'
 import { getSrLog, getErrFields, isLogged, copyData, genFolderOwner } from './_syncKit.mjs'
+import { genPathFixer } from './_absPath.mjs'
 
 
 /**
@@ -111,6 +112,9 @@ function WDataSyncer(mode, opt = {}) {
     //own, release, 本同步器所用狀態資料夾之登記與釋放
     let { own, release } = genFolderOwner()
 
+    //paths, 各輪之相對路徑皆以建立當時之工作目錄為準
+    let paths = genPathFixer()
+
     //ksDelWait, by-orm已決定刪除而尚未刪掉之主鍵, 由syncByOrm讀寫, 只在記憶體內
     let ksDelWait = new Set()
 
@@ -202,13 +206,13 @@ function WDataSyncer(mode, opt = {}) {
 
             //funGetFiles, 第2引數為使用端自己之opt, 套件不再讀取
             let funGetFiles = rd.strictRaw('funGetFiles')
-            r = await syncByBuffer(isfun(funGetFiles) ? (fdDw) => funGetFiles(fdDw, opt) : funGetFiles, optSnap, { own })
+            r = await syncByBuffer(isfun(funGetFiles) ? (fdDw) => funGetFiles(fdDw, opt) : funGetFiles, optSnap, { own, paths })
         }
         else if (mode === 'by-1to1') {
-            r = await syncBy1To1(optSnap, { own })
+            r = await syncBy1To1(optSnap, { own, paths })
         }
         else if (mode === 'by-nto1') {
-            r = await syncByNTo1(optSnap, { own })
+            r = await syncByNTo1(optSnap, { own, paths })
         }
 
         //info
