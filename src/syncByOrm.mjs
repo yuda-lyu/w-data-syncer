@@ -1,4 +1,3 @@
-import cloneDeep from 'lodash-es/cloneDeep.js'
 import filter from 'lodash-es/filter.js'
 import get from 'lodash-es/get.js'
 import keys from 'lodash-es/keys.js'
@@ -10,6 +9,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isarr1 from 'wsemi/src/isarr1.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import ltdtDiffByKey from 'wsemi/src/ltdtDiffByKey.mjs'
+import cloneData from 'wsemi/src/cloneData.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import { getSrLog, getErrFields, markLogged, copyData, chkItems } from './_syncKit.mjs'
 
@@ -140,7 +140,7 @@ async function syncByOrm(src, tar, opt = {}, { ksDelWait = new Set() } = {}) {
     let kpOld = new Map()
     for (let dt of ltdtTar) {
         if (ksDiff.has(getKey(dt))) {
-            kpOld.set(getKey(dt), cloneDeep(dt))
+            kpOld.set(getKey(dt), cloneData(dt)) //位元組值與型別陣列亦不與目標之物件共用記憶體
         }
     }
 

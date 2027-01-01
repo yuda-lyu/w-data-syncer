@@ -380,6 +380,23 @@ describe('sync-orm-confirm', function() {
             assert.deepEqual([r.b, r.bErr, ids(r.save)], [true, false, ['a']])
         })
 
+        //規格: R-ORM-CONFIRM-01第3點: 寫入前之列須於寫入前複製, 其中之位元組值與型別陣列亦不得與目標之物件共用記憶體
+        for (let [name, mkV] of [['Uint8Array', (n) => new Uint8Array([n])], ['Float16Array', (n) => new globalThis.Float16Array([n])]]) {
+            it(`[R] should recognize a row whose ${name} the target modified in place`, async function() {
+                let row = { id: 'a', v: mkV(1), ver: 1 }
+                let tar = {
+                    select: async () => [row],
+                    insert: async () => {},
+                    save: async () => { //就地改寫為第三種內容(如目標自行轉換), 只有與寫入前之複本比對才看得出已寫入
+                        new Uint8Array(row.v.buffer)[0] = 7
+                    },
+                    del: async () => {},
+                }
+                let r = await syncByOrm({ select: async () => [{ id: 'a', v: mkV(2), ver: 1 }] }, tar, { key: 'id' })
+                assert.deepEqual([r.b, r.bErr, ids(r.save)], [true, false, ['a']])
+            })
+        }
+
         it('[R] should report a saved row missing from the target', async function() {
             let { t, round } = mk([{ id: 'a', v: 2 }], [{ id: 'a', v: 1 }])
             t.faults.save = [() => {

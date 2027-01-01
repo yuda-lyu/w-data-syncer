@@ -98,7 +98,7 @@
 - 規則:
   1. 依序 `insert`、`save`、`del`;某步驟 reject 即記錄且不執行其後步驟,逐列未落地者其後步驟照做.寫入前之失敗(`src.select`、`tar.select`、比對)維持 reject;開始寫入後之失敗一律 resolve,以 `bErr` 與 `errs` 回報(R-EVEMIT-01 規則 6).
   2. 有執行任何寫入者,寫完再呼叫一次 `tar.select()`;無異動之輪不重讀.
-  3. 已落地之條件:`insert` 為重讀結果有該主鍵;`del` 為沒有該主鍵;`save` 為有該主鍵,且該列與寫入前不同,或來源列之每個欄位(值非 `undefined`)都已在目標列.寫入前之列須於寫入前複製(目標可能回傳其內部物件之參照);主鍵以自有欄位字面取值,不以路徑語法.
+  3. 已落地之條件:`insert` 為重讀結果有該主鍵;`del` 為沒有該主鍵;`save` 為有該主鍵,且該列與寫入前不同,或來源列之每個欄位(值非 `undefined`)都已在目標列.寫入前之列須於寫入前以 wsemi `cloneData` 複製(目標可能回傳其內部物件之參照;其中之位元組值與型別陣列亦須為複本);主鍵以自有欄位字面取值,不以路徑語法.
   4. 結果與事件只列已落地者;未拒絕而有列未落地者,該步驟記一則錯誤(固定訊息 `failed to insert: some rows are not in the target`、`failed to save: some rows in the target are unchanged`、`failed to delete: some rows are still in the target`,附 `keys`、`num`、`numFail`,目標回傳值內有 `err` 者另附).因前面步驟 reject 而沒有執行之步驟,其各列不列入結果,也不另記錯誤.
   5. 重讀失敗(reject 或非陣列)記 `syncByOrm-confirm`;已 resolve 之步驟視為已落地而照發事件(寧可下一輪重發,不可遺失),reject 之步驟視為未落地.
   6. **未完成之刪除**:`ksDelWait`(`Set`,`WDataSyncer` 每個同步器各持一份,經 `syncByOrm` 之內部參數傳入)記下已決定刪除而尚未刪掉之主鍵.筆數檢查為:來源筆數 <(目標筆數 − 目標內屬 `ksDelWait` 且不在來源之列數)才整輪略過;這些列於決定刪除之當輪已通過筆數檢查.完成比對之輪重設為本輪應刪除而未落地者(重讀失敗者全部列入;無異動之輪即為清空);整輪略過或寫入前失敗之輪不動它.

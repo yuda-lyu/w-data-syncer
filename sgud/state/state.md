@@ -34,6 +34,7 @@
 - 晚於 1.0.127(`package.json` 之 `version` 未動);對外行為變更記於 README〈Breaking changes〉.
 - 內容:相對路徑於呼叫或建立當時定案(R-PATH-ABS-01);`by-buffer` 於 Windows 略過無法使用之檔名並記錄(R-BUF-WINNAME-01).
 - 測試:新增 `sync-path-at-call`(22 案),`sync-fs-result` 現為 54 案;對改前之 `src`,前者 10 案、後者 5 案轉紅(其餘為對照).`sfcsv_disk` 增 4 案(兩趟列舉之狀態與途中恢復、他檔轉換期間仍持續觀察),為變異檢查所補,釘住既有行為,非本輪之行為改變.
+- 最近一次驗證:2027-01-02(晚於 1.0.128;資料庫同步寫入前之複本改用 wsemi `cloneData`,位元組值與型別陣列不與目標之物件共用記憶體;wsemi 1.9.137)全套 `npm test` 1356 passing、0 failing、0 pending.
 - 驗證:wsemi 1.9.136 全套 `npm test` 1354 passing、0 failing、0 pending;eslint(`src`、`test`)0 錯誤;改動行之機械變異 295 項(未抽樣)首輪殺 266,存活 29 項以既有測試重跑與補 6 案後 26 項轉被殺、3 項等價附證據.
 
 ## 修正輪 js1982(2026-12-31)現況
